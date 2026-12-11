@@ -2,6 +2,10 @@
 // Helper for install.sh: gjs -m updater/install-cli.js <command> [args]
 //   detect           -> {compositor, backend}
 //   startline        -> the startLine result for this session (spec 5.8)
+//   startline-for <command>
+//                    -> {compositor, ...the startLine result} for another command
+//                       (for example awww-daemon): always needed, the target does
+//                       not start it
 //   save             -> {backend, outputs}: the wallpaper now, for uninstall
 //   restore <file>   -> gives the saved wallpaper back
 // Success: JSON on stdout, exit 0. Failure: one line on stderr, exit 1.
@@ -63,19 +67,21 @@ async function managerEnvironment(runner) {
     return env;
 }
 
-async function startLineCommand({env, runner, readFile}) {
+// cmd: the command of the line; null for the start command of the program. A
+// graphical-session.target starts only the timer, so another command always needs a line.
+async function startLineCommand({env, runner, readFile}, cmd = null) {
     const compositor = requireCompositor(env);
     const home = env.HOME;
     if (!home) throw new Error('HOME is not set.');
-    const cmd = `${home}/.local/share/wayland-air-raid-map/start`;
+    const forProgram = cmd === null;
     const input = {
         compositor: compositor.name,
         hyprlandVersion: compositor.name === 'hyprland' ? await hyprlandVersion(runner) : null,
-        targetActive: await isTargetActive(runner),
-        managerEnv: await managerEnvironment(runner),
+        targetActive: forProgram ? await isTargetActive(runner) : false,
+        managerEnv: forProgram ? await managerEnvironment(runner) : {},
         configText: '',
         home,
-        cmd,
+        cmd: forProgram ? `${home}/.local/share/wayland-air-raid-map/start` : cmd,
         configHome: env.XDG_CONFIG_HOME || `${home}/.config`,
         niriConfig: env.NIRI_CONFIG || '',
     };
@@ -96,6 +102,9 @@ export async function runCli(argv, {env, runner, procNames, readFile}) {
         }
         case 'startline':
             return ok(await startLineCommand({env, runner, readFile}));
+        case 'startline-for':
+            if (!args[0]) throw new Error('startline-for needs a command.');
+            return ok({compositor: requireCompositor(env).name, ...await startLineCommand({env, runner, readFile}, args[0])});
         case 'save': {
             const compositor = requireCompositor(env);
             const backend = detectBackend(compositor.name, procNames);
@@ -119,7 +128,7 @@ export async function runCli(argv, {env, runner, procNames, readFile}) {
             return ok({restored: Object.keys(saved.outputs ?? {})});
         }
         default:
-            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, save or restore <file>.`);
+            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, startline-for <command>, save or restore <file>.`);
         }
     } catch (e) {
         return fail(messageOf(e));

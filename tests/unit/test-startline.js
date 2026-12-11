@@ -203,4 +203,34 @@ test('cli restore without a file or with bad JSON fails', async () => {
     assertEqual((await runCli(['restore', '/f'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon']), readFile: () => '{x'}))).status, 1);
 });
 
+test('cli startline-for gives the compositor and the line for another command, target or not', async () => {
+    const r = await runCli(['startline-for', 'awww-daemon'], opts({SWAYSOCK: '/s', HOME}, [
+        [/is-active/, {stdout: 'active\n'}],
+        [/show-environment/, {stdout: 'SWAYSOCK=/s\n'}],
+    ]));
+    assertEqual(r.status, 0);
+    assertDeepEqual(out(r), {compositor: 'sway', needed: true, file: `${HOME}/.config/sway/config`, line: 'exec awww-daemon', present: false});
+});
+test('cli startline-for hyprland lua and niri', async () => {
+    const hypr = await runCli(['startline-for', 'awww-daemon'], opts({HYPRLAND_INSTANCE_SIGNATURE: 'x', HOME}, [
+        [/hyprctl version -j/, {stdout: '{"tag":"v0.57.0"}'}],
+    ]));
+    assertDeepEqual(out(hypr), {compositor: 'hyprland', needed: true, file: `${HOME}/.config/hypr/hyprland.lua`, present: false,
+        line: 'hl.on("hyprland.start", function() hl.exec_cmd("awww-daemon") end)'});
+    const read = [];
+    const niri = await runCli(['startline-for', 'awww-daemon'], opts({NIRI_SOCKET: '/n', HOME, NIRI_CONFIG: '/n/c.kdl'}, [],
+        {readFile: p => { read.push(p); return 'spawn-at-startup "awww-daemon"\n'; }}));
+    assertDeepEqual(out(niri), {compositor: 'niri', needed: true, file: '/n/c.kdl', line: 'spawn-at-startup "awww-daemon"', present: true});
+    assertDeepEqual(read, ['/n/c.kdl']);
+});
+test('cli startline-for quotes the command', async () => {
+    const r = await runCli(['startline-for', '/a b/awww-daemon'], opts({SWAYSOCK: '/s', HOME}, []));
+    assertEqual(out(r).line, "exec '/a b/awww-daemon'");
+});
+test('cli startline-for without a command fails', async () => {
+    const r = await runCli(['startline-for'], opts({SWAYSOCK: '/s', HOME}, []));
+    assertEqual(r.status, 1);
+    assertEqual(r.stderr.includes('startline-for'), true);
+});
+
 run();

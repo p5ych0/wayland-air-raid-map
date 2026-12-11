@@ -1,0 +1,520 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Installs wayland-air-raid-map for the current user, or uninstalls it (spec 5.9).
+# It never needs root: all files go to the folders of the user. It prints sudo
+# commands, but it never runs them.
+# AIR_RAID_MAP_OS_RELEASE is a test hook: the os-release file to read.
+set -euo pipefail
+
+APP=wayland-air-raid-map
+SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+APPDIR=${XDG_DATA_HOME:-$HOME/.local/share}/$APP
+UNITDIR=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+STATEDIR=${XDG_STATE_HOME:-$HOME/.local/state}/$APP
+# The cache folder of this shell. The service unit gets the same value: the systemd
+# user manager does not read a shell profile, so it can have another value.
+CACHE_HOME=${XDG_CACHE_HOME:-$HOME/.cache}
+CACHEDIR=$CACHE_HOME/$APP
+SAVED=$STATEDIR/saved-wallpaper.json
+# The record of a start line that --add-start-line added: line 1 is the config
+# file, line 2 is the line.
+START_RECORD=$STATEDIR/start-line
+MARKER="# added by $APP"
+TIMER=$APP.timer
+UNITS=("$APP.service" "$APP.timer" "$APP-failed.service")
+# The files of the program in APPDIR. Not tests/ and docs/.
+PROGRAM=(core updater compositors backends failed.sh LICENSE)
+SWAYBG_PREFIX='swaybg is not supported'
+RESTORE_FAILED='Could not restore the wallpaper. Your next login restores it from your own config.'
+
+usage() {
+    cat <<'EOF'
+Usage: ./install.sh [--add-start-line]
+       ./install.sh --uninstall
+Installs wayland-air-raid-map for the current user, or uninstalls it.
+  --add-start-line  add the start line to the compositor config (the script
+                    writes a backup first)
+  --uninstall       stop the timer, put back the saved wallpaper, and delete
+                    all files
+  --help            show this help
+EOF
+}
+
+die() {
+    printf '%s: %s\n' "$APP" "$*" >&2
+    exit 1
+}
+
+warn() {
+    printf '%s: warning: %s\n' "$APP" "$*" >&2
+}
+
+# The path with ~ for the home folder, for messages.
+show_path() {
+    # shellcheck disable=SC2088 # The ~ is text in a message.
+    case $1 in
+        "$HOME"/*) printf '~/%s\n' "${1#"$HOME"/}" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# The value goes into a unit file. systemd splits ExecStart at spaces and expands
+# % and $, and sed gives \, & and | a meaning. Stop on these characters.
+check_unit_value() {
+    case $1 in
+        *[[:space:][:cntrl:]\"\'\\%\$\&\|\;]*)
+            die "cannot use the path '$1' in a systemd unit: it has a space or one of the characters \" ' \\ % \$ & | ;" ;;
+    esac
+}
+
+# The value goes into a quoted Environment= line. systemd ends the value at " and reads
+# \ as an escape, and sed gives & and | a meaning. Stop on these characters and on
+# control characters. A space is allowed. The caller writes % as %%.
+check_quoted_value() {
+    case $1 in
+        *[[:cntrl:]\"\\\&\|]*)
+            die "cannot use the path '$1' in a systemd unit: it has a control character or one of the characters \" \\ & |" ;;
+    esac
+}
+
+# The distribution family from os-release, as family() in updater/deps.js: arch,
+# fedora, debian, or nothing.
+os_family() {
+    local file=${AIR_RAID_MAP_OS_RELEASE:-/etc/os-release} key value ids='' id
+    if [ -z "${AIR_RAID_MAP_OS_RELEASE:-}" ] && [ ! -r "$file" ]; then
+        file=/usr/lib/os-release
+    fi
+    [ -r "$file" ] || return 0
+    while IFS='=' read -r key value; do
+        case $key in
+            ID | ID_LIKE)
+                value=${value#[\"\']}
+                ids+=" ${value%[\"\']}" ;;
+        esac
+    done < "$file"
+    for id in $ids; do
+        [ "$id" != arch ] || { echo arch; return 0; }
+    done
+    for id in $ids; do
+        case $id in fedora | rhel | centos) echo fedora; return 0 ;; esac
+    done
+    for id in $ids; do
+        case $id in debian | ubuntu) echo debian; return 0 ;; esac
+    done
+}
+
+# Step 1: stop with the install command for gjs if it is missing.
+require_gjs() {
+    local path
+    if ! path=$(command -v gjs); then
+        case $(os_family) in
+            arch) printf 'gjs is not installed. Install it with:\n    sudo pacman -S --needed gjs libsoup3 pango cairo\n' >&2 ;;
+            fedora) printf 'gjs is not installed. Install it with:\n    sudo dnf install gjs libsoup3 pango\n' >&2 ;;
+            debian) printf 'gjs is not installed. Install it with:\n    sudo apt install gjs gir1.2-soup-3.0 gir1.2-pango-1.0\n' >&2 ;;
+            *) printf 'gjs is not installed. Install these items:\n    gjs, libsoup 3, Pango, cairo\n' >&2 ;;
+        esac
+        printf 'Then run ./install.sh again.\n' >&2
+        exit 1
+    fi
+    [[ $path == /* ]] || die "gjs is not a program file: $path"
+    check_unit_value "$path"
+    GJS=$path
+}
+
+# cli <command> [args...]: runs updater/install-cli.js. Its JSON goes to stdout and
+# its one-line message to stderr.
+cli() {
+    "$GJS" -m "$SOURCE/updater/install-cli.js" "$@"
+}
+
+# json_get <json> <key>: the value of a key, or nothing if it is missing or null.
+json_get() {
+    "$GJS" -c '
+        const value = JSON.parse(ARGV[0])[ARGV[1]];
+        print(value === undefined || value === null ? "" : String(value));' "$1" "$2"
+}
+
+# The message for a compositor config change, for each compositor.
+reload_text() {
+    case $1 in
+        sway) echo ', then reload Sway' ;;
+        hyprland) echo ', then reload Hyprland' ;;
+        *) echo '' ;;
+    esac
+}
+
+# Step 4, swaybg runs: print the steps to change to awww (spec 5.6) and stop.
+swaybg_steps() {
+    local json compositor file line present remove
+    json=$(cli startline-for awww-daemon) || die "cannot find the config file for the awww-daemon line"
+    compositor=$(json_get "$json" compositor)
+    file=$(json_get "$json" file)
+    line=$(json_get "$json" line)
+    present=$(json_get "$json" present)
+    {
+        echo 'swaybg is not supported: it cannot change the picture without a restart.'
+        echo 'Use awww instead:'
+        if [ "$(os_family)" = arch ]; then
+            echo '    sudo pacman -S --needed awww'
+        else
+            echo '    awww is not packaged; see https://codeberg.org/LGFae/awww'
+        fi
+        if [ "$compositor" = sway ]; then
+            remove='the "output * bg" line'
+        else
+            remove='the line that starts swaybg'
+        fi
+        if [ "$present" = true ]; then
+            echo "In $(show_path "$file"), remove $remove. The file already starts awww-daemon."
+        else
+            echo "In $(show_path "$file"), remove $remove and add:"
+            echo "    $line"
+        fi
+        if [ "$compositor" = sway ]; then
+            echo 'Reload Sway, then run ./install.sh again.'
+        else
+            echo 'Log out and log in again, then run ./install.sh again.'
+        fi
+    } >&2
+    exit 1
+}
+
+# Step 5: save the current wallpaper. A saved file is never replaced: after a second
+# install, the uninstall must still put back the wallpaper from before the first install.
+save_wallpaper() {
+    local temporary=$SAVED.tmp
+    [ -e "$SAVED" ] && return 0
+    mkdir -p "$STATEDIR"
+    cli save > "$temporary" || {
+        rm -f "$temporary"
+        die "cannot save the current wallpaper"
+    }
+    mv "$temporary" "$SAVED"
+}
+
+# backup_path <file>: <file>.wayland-air-raid-map.bak, or .bak.<n> if that exists.
+backup_path() {
+    local path=$1.$APP.bak n=1
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        while [ -e "$path.$n" ] || [ -L "$path.$n" ]; do
+            n=$((n + 1))
+        done
+        path=$path.$n
+    fi
+    printf '%s\n' "$path"
+}
+
+# add_start_line <file> <line>: backs up the config and appends the marker and the line.
+# A missing config is not created: the compositor would then read only this line and
+# lose its default config (for Sway, /etc/sway/config with all key bindings).
+add_start_line() {
+    local file=$1 line=$2 backup newline
+    if [ ! -f "$file" ]; then
+        echo "$(show_path "$file") does not exist, so the script did not add the start line."
+        echo "Copy the default config of your compositor there, then add this line:"
+        echo "    $line"
+        return 0
+    fi
+    [[ $file == /* ]] || { warn "the config path is not absolute: $file"; return 1; }
+    backup=$(backup_path "$file")
+    cp -- "$file" "$backup" || { warn "cannot write the backup $backup"; return 1; }
+    mkdir -p "$STATEDIR"
+    if ! { printf '%s\n%s\n' "$file" "$line" > "$START_RECORD.tmp" && mv "$START_RECORD.tmp" "$START_RECORD"; }; then
+        warn "cannot write $START_RECORD"
+        return 1
+    fi
+    # A last line without a newline stays a line of its own.
+    newline=
+    if [ -s "$file" ] && [ -n "$(tail -c 1 -- "$file")" ]; then
+        newline=$'\n'
+    fi
+    if ! printf '%s%s\n%s\n' "$newline" "$MARKER" "$line" >> "$file"; then
+        warn "cannot add the start line to $file"
+        rm -f "$START_RECORD"
+        return 1
+    fi
+    echo "Added the start line to $(show_path "$file")."
+    echo "Backup of the old file: $(show_path "$backup")"
+}
+
+# Step 8: the start line (spec 5.8). A failure here does not stop the install:
+# the timer starts now in any case.
+start_line() {
+    local add=$1 compositor=$2 json needed file line
+    if ! json=$(cli startline); then
+        warn "cannot find out if a start line is necessary"
+        return 0
+    fi
+    needed=$(json_get "$json" needed)
+    if [ "$needed" != true ]; then
+        echo "No start line is necessary: $(json_get "$json" reason)."
+        return 0
+    fi
+    file=$(json_get "$json" file)
+    line=$(json_get "$json" line)
+    if [ "$(json_get "$json" present)" = true ]; then
+        echo "The start line is already in $(show_path "$file")."
+        return 0
+    fi
+    if [ "$add" -eq 1 ]; then
+        add_start_line "$file" "$line" && return 0
+    fi
+    echo "Add this line to $(show_path "$file")$(reload_text "$compositor"):"
+    echo "    $line"
+}
+
+# The new program is built in NEW, next to APPDIR, and then renamed to APPDIR: the
+# old program stays complete until the new one is complete. OLD holds the old
+# program for the short time of the swap.
+NEW=$APPDIR.new
+OLD=$APPDIR.old
+# timer_stopped: the install stopped the timer, and the timer does not run again.
+# program_broken: the program in APPDIR or the units are not complete.
+# installed: the install is complete.
+timer_stopped=0
+program_broken=0
+installed=0
+
+# The EXIT trap of the install. If the install fails after it stopped the timer, the
+# last map would stay on the screen with its old time. So start the timer again: if
+# the program is broken, its runs fail and the failure unit shows the banner. Show
+# the banner now, if a failure script is still there. If the swap stopped between its
+# two renames, APPDIR is absent and OLD holds the old program: move it back first.
+# The traps for SIGHUP and SIGTERM make bash wait for a running child and exit with a
+# non-zero status. So the trap uses installed, and not the status, to know that the
+# install failed. set +e: the recovery must not stop at a warning that cannot be written.
+recover_failed_install() {
+    local status=$?
+    set +e
+    trap - EXIT
+    if [ "$installed" -eq 0 ]; then
+        rm -rf "$NEW"
+        if { [ -e "$OLD" ] || [ -L "$OLD" ]; } && [ ! -e "$APPDIR" ] && [ ! -L "$APPDIR" ]; then
+            if mv -T "$OLD" "$APPDIR"; then
+                program_broken=0
+            else
+                warn "cannot move $OLD back to $APPDIR"
+            fi
+        fi
+    fi
+    if [ "$installed" -eq 0 ] && [ "$timer_stopped" -eq 1 ]; then
+        warn "the install failed: starting $TIMER again"
+        systemctl --user start "$TIMER" || warn "cannot start $TIMER: run $0 again"
+        if [ "$program_broken" -eq 1 ]; then
+            if [ -f "$APPDIR/failed.sh" ] && [ -f "$APPDIR/banner.png" ]; then
+                /bin/sh "$APPDIR/failed.sh" "$APPDIR/banner.png" || warn "cannot show the failure banner"
+            else
+                warn "the program in $APPDIR is not complete: run $0 again to install it"
+            fi
+        fi
+    fi
+    exit "$status"
+}
+
+# Step 6: build the program in NEW and swap it in with renames. Until the swap, the
+# old program is not changed, so a failed copy (for example a full disk) leaves the
+# old program working. A run that starts during the swap fails, so stop the timer and
+# a run in progress first; step 9 starts the timer again, or the EXIT trap does.
+install_program() {
+    local item
+    trap recover_failed_install EXIT
+    # Without these traps, bash runs the EXIT trap at once on SIGHUP or SIGTERM, with a
+    # child still running and with status 0.
+    trap 'exit 129' HUP
+    trap 'exit 143' TERM
+    if systemctl --user is-active --quiet "$TIMER"; then
+        timer_stopped=1
+        systemctl --user stop "$TIMER"
+    fi
+    # A run in progress is not active, so stopping the timer does not stop it.
+    if [ -e "$UNITDIR/$APP.service" ]; then
+        systemctl --user stop "$APP.service" || warn "cannot stop $APP.service"
+    fi
+    # A swap that a SIGKILL or a power loss stopped leaves APPDIR absent and the only
+    # complete program in OLD: move it back before the next line deletes it.
+    if [ ! -e "$APPDIR" ] && [ ! -L "$APPDIR" ] && { [ -e "$OLD" ] || [ -L "$OLD" ]; }; then
+        mv -T "$OLD" "$APPDIR"
+    fi
+    rm -rf "$NEW" "$OLD"
+    mkdir -p "$(dirname "$APPDIR")" "$NEW"
+    for item in "${PROGRAM[@]}"; do
+        cp -R "$SOURCE/$item" "$NEW/"
+    done
+    cp "$SOURCE/start.sh.in" "$NEW/start"
+    chmod 755 "$NEW/start"
+    "$GJS" -m "$NEW/updater/banner.js" "$NEW/banner.png"
+    if [ -e "$APPDIR" ] || [ -L "$APPDIR" ]; then
+        mv -T "$APPDIR" "$OLD"
+    fi
+    # From here the program in APPDIR is not complete until the units are written.
+    program_broken=1
+    mv -T "$NEW" "$APPDIR"
+    rm -rf "$OLD"
+}
+
+# Step 7: render the units. In a unit file, %% is one %.
+install_units() {
+    local unit name
+    mkdir -p "$UNITDIR"
+    for unit in "$SOURCE"/systemd/*; do
+        name=$(basename "${unit%.in}")
+        sed -e "s|@GJS@|$GJS|g" -e "s|@APPDIR@|$APPDIR|g" \
+            -e "s|@XDG_CACHE_HOME@|${CACHE_HOME//%/%%}|g" "$unit" > "$UNITDIR/$name.tmp"
+        if grep -q '@[A-Z_]*@' "$UNITDIR/$name.tmp"; then
+            rm -f "$UNITDIR/$name.tmp"
+            die "a value in $UNITDIR/$name is not replaced"
+        fi
+        mv "$UNITDIR/$name.tmp" "$UNITDIR/$name"
+    done
+    program_broken=0
+    systemctl --user daemon-reload
+    systemctl --user enable "$TIMER"
+}
+
+install_app() {
+    local add=$1 detected errors message compositor
+    # 1. to 4.: checks. A failure changes nothing.
+    require_gjs
+    "$GJS" -m "$SOURCE/updater/check-deps.js" || die "install the missing packages, then run ./install.sh again"
+    { command -v systemctl > /dev/null && systemctl --user show-environment > /dev/null; } ||
+        die "no systemd user session: systemctl --user does not answer"
+    check_unit_value "$APPDIR"
+    check_quoted_value "$CACHE_HOME"
+    errors=$(mktemp)
+    trap 'rm -f "$errors"' EXIT
+    if ! detected=$(cli detect 2> "$errors"); then
+        message=$(cat "$errors")
+        case ${message#"$APP: "} in
+            "$SWAYBG_PREFIX"*) swaybg_steps ;;
+        esac
+        [ -n "$message" ] || message="$APP: cannot find the compositor and the wallpaper program"
+        printf '%s\n' "$message" >&2
+        exit 1
+    fi
+    rm -f "$errors"
+    trap - EXIT
+    compositor=$(json_get "$detected" compositor)
+
+    # 5. to 9.
+    save_wallpaper
+    install_program
+    install_units
+    start_line "$add" "$compositor"
+    systemctl --user start "$TIMER"
+    timer_stopped=0
+    installed=1
+    echo "$APP: installed. The wallpaper shows the map within a few seconds."
+    echo "$APP: to uninstall, run: ./install.sh --uninstall"
+}
+
+# Clears the failed state of the units. A unit that is not loaded has no state:
+# systemctl then prints "... not loaded." and that is not an error here.
+reset_failed() {
+    local line
+    while IFS= read -r line; do
+        case $line in
+            *' not loaded'*) ;;
+            *) warn "$line" ;;
+        esac
+    done < <(systemctl --user reset-failed "$@" 2>&1)
+}
+
+# Removes the marker line and the start line after it, once, and nothing else.
+remove_start_line() {
+    local file line target temporary
+    { IFS= read -r file && IFS= read -r line; } < "$START_RECORD" || {
+        warn "$START_RECORD is damaged: remove the start line by hand"
+        return 0
+    }
+    if [ ! -f "$file" ]; then
+        warn "$file is not found: the start line is not removed"
+        return 0
+    fi
+    # Write the file behind a symbolic link, and keep the link and the mode.
+    target=$(readlink -f -- "$file") || target=$file
+    temporary=$target.$APP.tmp
+    if ! MARKER=$MARKER LINE=$line awk '
+            BEGIN { marker = ENVIRON["MARKER"]; line = ENVIRON["LINE"] }
+            { lines[NR] = $0 }
+            END {
+                for (i = 1; i < NR; i++)
+                    if (lines[i] == marker && lines[i + 1] == line) { skip = i; break }
+                if (!skip) exit 3
+                for (i = 1; i <= NR; i++)
+                    if (i != skip && i != skip + 1) print lines[i]
+            }' "$target" > "$temporary"; then
+        rm -f "$temporary"
+        warn "the start line that the install added is not found in $file: the file is not changed"
+        return 0
+    fi
+    chmod --reference="$target" "$temporary" 2>/dev/null || true
+    mv -- "$temporary" "$target" || {
+        rm -f "$temporary"
+        warn "cannot write $file: remove the start line by hand"
+        return 0
+    }
+    echo "Removed the start line from $(show_path "$file")."
+}
+
+uninstall_app() {
+    local unit unit_cache=
+    # Stop the timer first: a run after the restore would set the map again.
+    systemctl --user disable --now "$TIMER" || warn "cannot stop $TIMER"
+    # A run that fails while it stops queues the failure unit (OnFailure=). So stop the
+    # failure unit in a later call than the service: its wallpaper command cannot
+    # come after the restore below.
+    systemctl --user stop "$APP.service" || warn "cannot stop $APP.service"
+    systemctl --user stop "$APP-failed.service" || warn "cannot stop $APP-failed.service"
+    reset_failed "$APP.service" "$APP-failed.service"
+
+    if ! GJS=$(command -v gjs) || ! cli restore "$SAVED" > /dev/null; then
+        echo "$RESTORE_FAILED"
+    fi
+    if [ -f "$START_RECORD" ]; then
+        remove_start_line
+    fi
+
+    # The service writes its cache to the XDG_CACHE_HOME of its unit. The shell of the
+    # uninstall can have another value, so delete both folders. In a unit, %% is one %.
+    if [ -f "$UNITDIR/$APP.service" ]; then
+        unit_cache=$(sed -n '/^Environment="XDG_CACHE_HOME=/{s/^Environment="XDG_CACHE_HOME=\(.*\)"$/\1/p;q}' \
+            "$UNITDIR/$APP.service") || unit_cache=
+        unit_cache=${unit_cache//%%/%}
+    fi
+    for unit in "${UNITS[@]}"; do
+        rm -f "$UNITDIR/$unit"
+    done
+    rm -rf "$APPDIR" "$NEW" "$OLD" "$CACHEDIR" "$STATEDIR"
+    # Only an absolute path: a damaged line must not delete a folder below the current one.
+    if [[ $unit_cache == /* ]]; then
+        rm -rf "${unit_cache:?}/$APP"
+    fi
+    if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+        rm -rf "${XDG_RUNTIME_DIR:?}/$APP"
+    fi
+    systemctl --user daemon-reload || warn "systemctl --user daemon-reload failed"
+    echo "$APP: uninstalled."
+}
+
+mode=install
+add=0
+for arg in "$@"; do
+    case $arg in
+        --help | -h) usage; exit 0 ;;
+        --add-start-line) add=1 ;;
+        --uninstall) mode=uninstall ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+if [ "$mode" = uninstall ] && [ "$add" -eq 1 ]; then
+    usage >&2
+    exit 2
+fi
+# A relative XDG folder would make the paths depend on the current folder.
+for dir in "$APPDIR" "$UNITDIR" "$STATEDIR" "$CACHEDIR"; do
+    [[ $dir == /* ]] || die "the XDG folders must be absolute paths, not '$dir'"
+done
+case $mode in
+    install) install_app "$add" ;;
+    uninstall) uninstall_app ;;
+esac

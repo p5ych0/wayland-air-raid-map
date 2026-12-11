@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Tests for install.sh. HOME and the XDG folders are in a temporary folder. PATH holds
+# fake commands and a folder with the basic tools only, so the real gjs, systemctl and
+# compositor commands are never found. The fake gjs gives canned install-cli.js
+# results and runs the real gjs only for "gjs -c" (install.sh reads JSON with it).
+# The full install runs in the container of tests/wayland.
+# shellcheck disable=SC2016,SC2088 # Config text and messages hold a literal $ and ~.
+set -u
+export LC_ALL=C
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fail=0
+n=0
+
+ok() { n=$((n + 1)); echo "ok $n - $1"; }
+nok() { n=$((n + 1)); echo "not ok $n - $1"; [ -z "${2:-}" ] || echo "# $2"; fail=1; }
+check() { # check <name> <expected> <actual>
+    if [ "$2" = "$3" ]; then ok "$1"; else nok "$1" "expected [$2] got [$3]"; fi
+}
+check_true() { # check_true <name> <command...>
+    local name=$1; shift
+    if "$@"; then ok "$name"; else nok "$name" "false: $*"; fi
+}
+
+real_gjs=$(command -v gjs) || { echo "1..0 # skip: gjs is not installed"; exit 0; }
+
+# The basic tools, without gjs and without the session commands.
+sys="$tmp/sys"; mkdir -p "$sys"
+for tool in bash sh cat sed awk grep cp mv rm mkdir dirname basename readlink chmod mktemp \
+    tr touch head tail id ls env printf test cmp sort wc; do
+    path=$(command -v "$tool") || continue
+    [[ $path == /* ]] && ln -s "$path" "$sys/$tool"
+done
+
+# The fake gjs. FAKE is the folder of one case: detect.json or detect.err, save.json,
+# startline-for.json, os-release, restore.fail. startline.file and startline.line give
+# the startline result: present is true when the file has the line. Each call is logged.
+fakes="$tmp/fakes"; mkdir -p "$fakes"
+cat > "$fakes/gjs" <<EOF
+#!/bin/bash
+echo "gjs \$*" >> "\$FAKE/log"
+if [ "\$1" = -c ]; then exec "$real_gjs" "\$@"; fi
+[ "\$1" = -m ] || exit 9
+case \$2 in
+    */updater/check-deps.js) exit 0 ;;
+    */updater/banner.js) : > "\$3"; exit 0 ;;
+    */updater/install-cli.js) ;;
+    *) exit 9 ;;
+esac
+case \$3 in
+    detect)
+        if [ -e "\$FAKE/detect.err" ]; then cat "\$FAKE/detect.err" >&2; exit 1; fi
+        cat "\$FAKE/detect.json" ;;
+    save) cat "\$FAKE/save.json" ;;
+    startline-for) cat "\$FAKE/startline-for.json" ;;
+    startline)
+        file=\$(cat "\$FAKE/startline.file"); line=\$(cat "\$FAKE/startline.line")
+        present=false
+        if [ -f "\$file" ] && grep -qxF -- "\$line" "\$file"; then present=true; fi
+        printf '{"needed":true,"file":"%s","line":"%s","present":%s}\n' "\$file" "\$line" "\$present" ;;
+    restore)
+        if [ -e "\$FAKE/restore.fail" ]; then echo "wayland-air-raid-map: awww img failed" >&2; exit 1; fi
+        echo '{"restored":["eDP-1"]}' ;;
+    *) exit 9 ;;
+esac
+EOF
+cat > "$fakes/systemctl" <<'EOF'
+#!/bin/bash
+echo "systemctl $*" >> "$FAKE/log"
+case " $* " in
+    *" is-active "*) exit 3 ;;
+    *" show-environment "*) [ ! -e "$FAKE/no-systemd" ] ;;
+    *) exit 0 ;;
+esac
+EOF
+chmod +x "$fakes/gjs" "$fakes/systemctl"
+# The fakes without gjs.
+nogjs="$tmp/nogjs"; mkdir -p "$nogjs"
+cp "$fakes/systemctl" "$nogjs/"
+
+# new_case <name>: a fresh HOME and XDG folders in $c, and a Sway session with awww.
+new_case() {
+    c="$tmp/$1"
+    mkdir -p "$c/home" "$c/run"
+    : > "$c/log"
+    printf 'ID=arch\n' > "$c/os-release"
+    echo '{"compositor":"sway","backend":"awww"}' > "$c/detect.json"
+    echo '{"backend":"awww","outputs":{"eDP-1":"/p/first.png"}}' > "$c/save.json"
+    printf '%s' "$c/home/.config/sway/config" > "$c/startline.file"
+    printf '%s' "exec $c/home/.local/share/wayland-air-raid-map/start" > "$c/startline.line"
+    app="$c/home/.local/share/wayland-air-raid-map"
+    state="$c/home/.local/state/wayland-air-raid-map"
+    units="$c/home/.config/systemd/user"
+    config="$c/home/.config/sway/config"
+}
+
+# run_install [args...]: install.sh with the fakes first in PATH. Sets out, err, code.
+run_install() {
+    run_with "$fakes:$sys" "$@"
+}
+# run_with <PATH> [args...]
+run_with() {
+    local path=$1; shift
+    code=0
+    env -i PATH="$path" HOME="$c/home" FAKE="$c" AIR_RAID_MAP_OS_RELEASE="$c/os-release" \
+        XDG_RUNTIME_DIR="$c/run" SWAYSOCK="$c/sway.sock" \
+        "$sys/bash" "$root/install.sh" "$@" > "$c/out" 2> "$c/err" || code=$?
+    out=$(cat "$c/out"); err=$(cat "$c/err")
+}
+
+# --- gjs is missing ---
+new_case no-gjs-arch
+run_with "$sys"
+check 'no gjs prints the arch command: status' 1 "$code"
+check 'no gjs prints the arch command' "gjs is not installed. Install it with:
+    sudo pacman -S --needed gjs libsoup3 pango cairo
+Then run ./install.sh again." "$err"
+check_true 'no gjs changes nothing' test ! -e "$c/home/.local"
+
+new_case no-gjs-arch-like
+printf 'ID=endeavouros\nID_LIKE="arch"\n' > "$c/os-release"
+run_with "$sys"
+check 'no gjs on an Arch derivative prints the arch command' "    sudo pacman -S --needed gjs libsoup3 pango cairo" "$(sed -n 2p "$c/err")"
+
+new_case no-gjs-fedora
+printf 'NAME="Fedora Linux"\nID=fedora\n' > "$c/os-release"
+run_with "$sys"
+check 'no gjs prints the fedora command' "gjs is not installed. Install it with:
+    sudo dnf install gjs libsoup3 pango
+Then run ./install.sh again." "$err"
+
+new_case no-gjs-ubuntu
+printf 'ID=ubuntu\nID_LIKE=debian\n' > "$c/os-release"
+run_with "$sys"
+check 'no gjs prints the debian command' "    sudo apt install gjs gir1.2-soup-3.0 gir1.2-pango-1.0" "$(sed -n 2p "$c/err")"
+
+new_case no-gjs-unknown
+printf 'ID=gentoo\n' > "$c/os-release"
+run_with "$sys"
+check 'no gjs on unknown family lists names: status' 1 "$code"
+check 'no gjs on unknown family lists names' "gjs is not installed. Install these items:
+    gjs, libsoup 3, Pango, cairo
+Then run ./install.sh again." "$err"
+
+# --- options ---
+new_case options
+run_install --bad
+check 'unknown option: status 2' 2 "$code"
+check_true 'unknown option: usage on stderr' grep -q '^Usage: ' "$c/err"
+check 'unknown option: nothing on stdout' '' "$out"
+run_install --help
+check 'help: status 0' 0 "$code"
+check_true 'help: usage on stdout' grep -q -- '--add-start-line' "$c/out"
+run_install --uninstall --add-start-line
+check 'two modes: status 2' 2 "$code"
+check_true 'options change nothing' test ! -e "$c/home/.local"
+
+# --- swaybg ---
+new_case swaybg-sway
+rm "$c/detect.json"
+echo 'wayland-air-raid-map: swaybg is not supported: it cannot change the picture without a restart. Use awww instead. Run ./install.sh for the steps.' > "$c/detect.err"
+printf '{"compositor":"sway","needed":true,"file":"%s","line":"exec awww-daemon","present":false}\n' "$c/home/.config/sway/config" > "$c/startline-for.json"
+run_install
+check 'swaybg prints awww steps for sway: status' 1 "$code"
+check 'swaybg prints awww steps for sway' 'swaybg is not supported: it cannot change the picture without a restart.
+Use awww instead:
+    sudo pacman -S --needed awww
+In ~/.config/sway/config, remove the "output * bg" line and add:
+    exec awww-daemon
+Reload Sway, then run ./install.sh again.' "$err"
+check_true 'swaybg asks for the awww-daemon line' grep -q 'install-cli.js startline-for awww-daemon$' "$c/log"
+check_true 'swaybg changes nothing' test ! -e "$c/home/.local"
+check 'swaybg does not touch systemd' '' "$(grep -E 'enable|start |daemon-reload' "$c/log")"
+
+new_case swaybg-niri
+rm "$c/detect.json"
+printf 'ID=fedora\n' > "$c/os-release"
+echo 'wayland-air-raid-map: swaybg is not supported: it cannot change the picture without a restart. Use awww instead. Run ./install.sh for the steps.' > "$c/detect.err"
+echo '{"compositor":"niri","needed":true,"file":"/etc/niri/my.kdl","line":"spawn-at-startup \"awww-daemon\"","present":false}' > "$c/startline-for.json"
+run_install
+check 'swaybg prints awww steps for niri on fedora' 'swaybg is not supported: it cannot change the picture without a restart.
+Use awww instead:
+    awww is not packaged; see https://codeberg.org/LGFae/awww
+In /etc/niri/my.kdl, remove the line that starts swaybg and add:
+    spawn-at-startup "awww-daemon"
+Log out and log in again, then run ./install.sh again.' "$err"
+
+new_case other-detect-error
+rm "$c/detect.json"
+echo 'wayland-air-raid-map: mpvpaper is not supported. Use awww or hyprpaper.' > "$c/detect.err"
+run_install
+check 'another detect error is shown as it is: status' 1 "$code"
+check 'another detect error is shown as it is' 'wayland-air-raid-map: mpvpaper is not supported. Use awww or hyprpaper.' "$err"
+
+new_case no-systemd
+: > "$c/no-systemd"
+run_install
+check 'no systemd user session: status' 1 "$code"
+check_true 'no systemd user session: message' grep -q 'systemctl --user does not answer' "$c/err"
+check_true 'no systemd user session changes nothing' test ! -e "$c/home/.local"
+
+# --- install ---
+new_case install
+run_install
+check 'install: status' 0 "$code"
+check 'install copies only runtime files' 'LICENSE backends banner.png compositors core failed.sh start updater' \
+    "$(cd "$app" && echo *)"
+check 'install: start is executable' '-rwxr-xr-x' "$(stat -c %A "$app/start")"
+check 'install: start is start.sh.in' '' "$(cmp "$root/start.sh.in" "$app/start" 2>&1)"
+check 'install: units' 'wayland-air-raid-map-failed.service wayland-air-raid-map.service wayland-air-raid-map.timer' \
+    "$(cd "$units" && echo *)"
+check 'install: no placeholder is left' '' "$(grep -l '@[A-Z_]*@' "$units"/* 2>&1)"
+check_true 'install: ExecStart has the gjs and the program' \
+    grep -qxF "ExecStart=$fakes/gjs -m $app/updater/main.js" "$units/wayland-air-raid-map.service"
+check_true 'install: the cache line' \
+    grep -qxF "Environment=\"XDG_CACHE_HOME=$c/home/.cache\"" "$units/wayland-air-raid-map.service"
+check_true 'install: the failure unit' \
+    grep -qxF "ExecStart=/bin/sh $app/failed.sh $app/banner.png" "$units/wayland-air-raid-map-failed.service"
+check 'install: saved wallpaper' "$(cat "$c/save.json")" "$(cat "$state/saved-wallpaper.json")"
+check 'install: systemd calls in order' 'systemctl --user show-environment
+systemctl --user is-active --quiet wayland-air-raid-map.timer
+systemctl --user daemon-reload
+systemctl --user enable wayland-air-raid-map.timer
+systemctl --user start wayland-air-raid-map.timer' "$(grep '^systemctl' "$c/log")"
+check 'install: start line message' "Add this line to ~/.config/sway/config, then reload Sway:
+    exec $c/home/.local/share/wayland-air-raid-map/start" "$(grep -A1 '^Add this line' "$c/out")"
+check_true 'install: the config is not created' test ! -e "$config"
+check_true 'install: no start-line record' test ! -e "$state/start-line"
+check_true 'install: no new or old program left' test ! -e "$app.new" -a ! -e "$app.old"
+
+new_case second-install
+run_install
+echo '{"backend":"awww","outputs":{"eDP-1":"/run/map.png"}}' > "$c/save.json"
+: > "$app/marker"
+run_install
+check 'second install: status' 0 "$code"
+check 'second install keeps the first saved wallpaper' '{"backend":"awww","outputs":{"eDP-1":"/p/first.png"}}' \
+    "$(cat "$state/saved-wallpaper.json")"
+check_true 'second install replaces the program' test ! -e "$app/marker"
+check_true 'second install stops the old service' grep -qx 'systemctl --user stop wayland-air-raid-map.service' "$c/log"
+
+# --- the start line ---
+new_case add-start-line
+mkdir -p "$(dirname "$config")"
+printf 'set $mod Mod4\nbindsym $mod+Return exec foot\n' > "$config"
+cp "$config" "$c/original"
+line=$(cat "$c/startline.line")
+run_install --add-start-line
+check 'add-start-line: status' 0 "$code"
+check 'add-start-line writes the backup' '' "$(cmp "$c/original" "$config.wayland-air-raid-map.bak" 2>&1)"
+check 'add-start-line appends the comment and the line' "$(cat "$c/original")
+# added by wayland-air-raid-map
+$line" "$(cat "$config")"
+check 'add-start-line records the file' "$config" "$(head -n 1 "$state/start-line")"
+check_true 'add-start-line prints the file' grep -qF '~/.config/sway/config' "$c/out"
+check_true 'add-start-line prints the backup' grep -qF '~/.config/sway/config.wayland-air-raid-map.bak' "$c/out"
+cp "$config" "$c/after-first"
+run_install --add-start-line
+check 'add-start-line writes the line once' "$(cat "$c/after-first")" "$(cat "$config")"
+check_true 'add-start-line: no second backup' test ! -e "$config.wayland-air-raid-map.bak.1"
+check_true 'add-start-line: present line is reported' grep -q 'already in ~/.config/sway/config' "$c/out"
+
+new_case backup-kept
+mkdir -p "$(dirname "$config")"
+echo 'old backup' > "$config.wayland-air-raid-map.bak"
+echo 'first' > "$config"
+run_install --add-start-line
+check 'an existing backup is kept' 'old backup' "$(cat "$config.wayland-air-raid-map.bak")"
+check 'the new backup gets a number' 'first' "$(cat "$config.wayland-air-raid-map.bak.1")"
+
+new_case no-newline
+mkdir -p "$(dirname "$config")"
+printf 'last line without newline' > "$config"
+run_install --add-start-line
+check 'a last line without a newline stays a line' 'last line without newline
+# added by wayland-air-raid-map' "$(head -n 2 "$config")"
+
+new_case missing-config
+run_install --add-start-line
+check 'missing config: status' 0 "$code"
+check_true 'missing config is not created' test ! -e "$config"
+check_true 'missing config: no record' test ! -e "$state/start-line"
+check_true 'missing config: the message names the file' grep -qF 'does not exist' "$c/out"
+check_true 'missing config: the timer starts anyway' grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
+
+# --- uninstall ---
+new_case uninstall
+mkdir -p "$(dirname "$config")"
+printf 'set $mod Mod4\n# added by wayland-air-raid-map\n' > "$config"
+cp "$config" "$c/original"
+run_install --add-start-line
+echo 'bindsym $mod+d exec fuzzel' >> "$config"
+mkdir -p "$c/run/wayland-air-raid-map" "$c/home/.cache/wayland-air-raid-map"
+: > "$c/log"
+run_install --uninstall
+check 'uninstall: status' 0 "$code"
+check 'uninstall removes only the added line' "$(cat "$c/original")
+bindsym \$mod+d exec fuzzel" "$(cat "$config")"
+check_true 'uninstall restores the saved wallpaper' \
+    grep -q "install-cli.js restore $state/saved-wallpaper.json\$" "$c/log"
+check_true 'uninstall stops the timer before the restore' \
+    test "$(grep -n 'disable --now wayland-air-raid-map.timer' "$c/log" | cut -d: -f1)" -lt \
+    "$(grep -n 'install-cli.js restore' "$c/log" | cut -d: -f1)"
+check_true 'uninstall deletes the program' test ! -e "$app"
+check 'uninstall deletes the units' '' "$(ls "$units")"
+check_true 'uninstall deletes the state' test ! -e "$state"
+check_true 'uninstall deletes the cache' test ! -e "$c/home/.cache/wayland-air-raid-map"
+check_true 'uninstall deletes the runtime folder' test ! -e "$c/run/wayland-air-raid-map"
+check_true 'uninstall: daemon-reload' grep -qx 'systemctl --user daemon-reload' "$c/log"
+check_true 'uninstall keeps the backup' test -e "$config.wayland-air-raid-map.bak"
+
+new_case uninstall-changed
+mkdir -p "$(dirname "$config")"
+echo 'a' > "$config"
+run_install --add-start-line
+sed -i 's/^# added by wayland-air-raid-map$/# my own comment/' "$config"
+cp "$config" "$c/changed"
+run_install --uninstall
+check 'uninstall: lines not found: status' 0 "$code"
+check 'uninstall: lines not found leaves the file alone' "$(cat "$c/changed")" "$(cat "$config")"
+check_true 'uninstall: lines not found warns' grep -q 'warning: .*not found' "$c/err"
+
+new_case uninstall-restore-fails
+run_install
+: > "$c/restore.fail"
+run_install --uninstall
+check 'uninstall: restore fails: status' 0 "$code"
+check_true 'uninstall: restore fails prints the message' \
+    grep -qxF 'Could not restore the wallpaper. Your next login restores it from your own config.' "$c/out"
+check_true 'uninstall: restore fails still deletes the program' test ! -e "$app"
+
+new_case uninstall-no-gjs
+run_install
+run_with "$nogjs:$sys" --uninstall
+check 'uninstall without gjs: status' 0 "$code"
+check_true 'uninstall without gjs prints the message' \
+    grep -qxF 'Could not restore the wallpaper. Your next login restores it from your own config.' "$c/out"
+check_true 'uninstall without gjs deletes the program' test ! -e "$app"
+
+[ $fail -eq 0 ] || exit 1
+echo "1..$n"
