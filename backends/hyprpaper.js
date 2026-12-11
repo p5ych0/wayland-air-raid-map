@@ -12,6 +12,11 @@ import {canonicalPath} from '../updater/paths.js';
 const FIT_MODE = 'cover';
 const ACTIVE_LINE = /^([^\s:][^:]*): (\/.*)$/;
 const ERROR_TEXT = /^error:/m;
+// hyprpaper before 0.8 needs a preload call and lists "MON = PATH". Some distributions
+// still ship it.
+const OLD_ACTIVE_LINE = /^\S+ = \//m;
+const PRELOAD_TEXT = /preload/i;
+const OLD_VERSION = 'hyprpaper 0.8 or newer is required (found an older version).';
 
 function failure(argv, result) {
     const text = (result.stdout.trim() + ' ' + result.stderr.trim()).trim();
@@ -20,8 +25,10 @@ function failure(argv, result) {
 
 // hyprctl reports a failure with exit 1 and "error: ..." on stdout.
 // The "error:" check also covers an exit status 0 with that text.
-async function hyprctl(runner, argv) {
+// isOld(result) tells if the reply comes from a hyprpaper older than 0.8.
+async function hyprctl(runner, argv, isOld) {
     const result = await runner.run(argv);
+    if (isOld(result)) throw new Error(OLD_VERSION);
     if (result.status !== 0 || ERROR_TEXT.test(result.stdout)) throw failure(argv, result);
     return result.stdout;
 }
@@ -42,7 +49,8 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
         timeoutMessage: () => `hyprpaper did not show the new picture in ${limitMs / 1000} s`,
 
         async shown(runner) {
-            const text = await hyprctl(runner, ['hyprctl', 'hyprpaper', 'listactive']);
+            const text = await hyprctl(runner, ['hyprctl', 'hyprpaper', 'listactive'],
+                result => OLD_ACTIVE_LINE.test(result.stdout));
             const map = new Map();
             for (const line of text.split('\n')) {
                 const m = ACTIVE_LINE.exec(line);
@@ -62,8 +70,12 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
             // hyprctl resolves symbolic links before it sends the path, so listactive shows that form.
             // A path that cannot be resolved (a link loop) fails here, before any call.
             const expected = [...map].map(([output, path]) => [output, canonicalPath(path)]);
-            for (const [output, path] of map)
-                await hyprctl(runner, ['hyprctl', 'hyprpaper', 'wallpaper', `${output}, ${path}, ${FIT_MODE}`]);
+            // 0.8 prints nothing on success. An old hyprpaper asks for a preload call. The
+            // path is removed first: a reply that repeats a path with "preload" in it is not old.
+            for (const [output, path] of map) {
+                await hyprctl(runner, ['hyprctl', 'hyprpaper', 'wallpaper', `${output}, ${path}, ${FIT_MODE}`],
+                    result => PRELOAD_TEXT.test(`${result.stdout}\n${result.stderr}`.split(path).join('')));
+            }
             const start = GLib.get_monotonic_time();
             for (;;) {
                 const now = await backend.shown(runner);

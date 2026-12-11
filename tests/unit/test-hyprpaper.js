@@ -114,6 +114,22 @@ test('show refuses a comma before any call is made for other outputs', async () 
     assertEqual(r.calls.length, 0);
 });
 
+const OLD = /^hyprpaper 0\.8 or newer is required \(found an older version\)\.$/;
+test('shown: the old "MON = PATH" form of listactive is an old hyprpaper', async () => assertRejects(
+    hyprpaper.shown(fakeRunner([[/listactive/, list('DP-1 = /p/a.png\neDP-1 = /p/b.png\n')]])), OLD));
+test('show: a reply that asks for preload is an old hyprpaper', async () => {
+    const r = fakeRunner([[/wallpaper/, {status: 0, stdout: 'wallpaper failed (not preloaded)\n'}], [/listactive/, list('')]]);
+    await assertRejects(fast.show(r, new Map([['DP-1', '/p/x.png']])), OLD);
+    assertEqual(r.calls.length, 1);
+});
+test('show: an error status with a preload text is an old hyprpaper', async () => assertRejects(
+    fast.show(fakeRunner([[/wallpaper/, {status: 1, stdout: '', stderr: 'error: not preloaded\n'}]]), new Map([['DP-1', '/p/x.png']])),
+    OLD));
+test('show: a preload word in the repeated path is not an old hyprpaper', async () => assertRejects(
+    fast.show(fakeRunner([[/wallpaper/, {status: 1, stdout: 'error: bad path: /p/preload/x.png\n'}]]),
+        new Map([['DP-1', '/p/preload/x.png']])),
+    /failed \(status 1\): error: bad path/));
+
 test('a symbolic link loop in the path makes no hyprctl call', async () => {
     const tmp = GLib.dir_make_tmp('hyprpaper-test-XXXXXX');
     try {
