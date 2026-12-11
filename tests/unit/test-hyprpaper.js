@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+import GLib from 'gi://GLib';
+import {test, run, assertEqual, assertDeepEqual, assertRejects} from '../lib/assert.js';
+import {fakeRunner} from '../lib/fake-runner.js';
+import {hyprpaper, makeHyprpaper} from '../../backends/hyprpaper.js';
+
+const OK = {status: 0, stdout: '', stderr: ''};
+const dir = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);
+const fixture = name => new TextDecoder().decode(GLib.file_get_contents(GLib.build_filenamev([dir, 'fixtures', name]))[1]);
+const list = stdout => ({status: 0, stdout, stderr: ''});
+const fast = makeHyprpaper({intervalMs: 10, limitMs: 200});
+
+test('properties', () => {
+    assertEqual(hyprpaper.name, 'hyprpaper');
+    assertEqual(hyprpaper.fileNames, 'unique');
+    assertEqual(hyprpaper.labelMode, 'updated');
+});
+test('show sends one wallpaper call per output', async () => {
+    const r = fakeRunner([[/^hyprctl hyprpaper wallpaper/, OK], [/listactive/, list('DP-1: /p/x.png\n')]]);
+    await hyprpaper.show(r, new Map([['DP-1', '/p/x.png']]));
+    assertDeepEqual(r.calls[0], ['hyprctl', 'hyprpaper', 'wallpaper', 'DP-1, /p/x.png, cover']);
+});
+test('show with an empty map makes no call', async () => {
+    const r = fakeRunner([]);
+    await hyprpaper.show(r, new Map());
+    assertEqual(r.calls.length, 0);
+});
+test('show waits until listactive has the new path', async () => {
+    const r = fakeRunner([[/wallpaper/, OK],
+        [/listactive/, [list('DP-1: /p/old.png\n'), list('DP-1: /p/old.png\n'), list('DP-1: /p/new.png\n')]]]);
+    await fast.show(r, new Map([['DP-1', '/p/new.png']]));
+    assertEqual(r.calls.filter(c => c[2] === 'listactive').length, 3);
+});
+test('show waits for every output', async () => {
+    const r = fakeRunner([[/wallpaper/, OK],
+        [/listactive/, [list('A: /p/a.png\nB: /p/old.png\n'), list('A: /p/a.png\nB: /p/b.png\n')]]]);
+    await fast.show(r, new Map([['A', '/p/a.png'], ['B', '/p/b.png']]));
+    assertEqual(r.calls.filter(c => c[2] === 'listactive').length, 2);
+});
+test('show gives up after the limit', async () => assertRejects(
+    fast.show(fakeRunner([[/wallpaper/, OK], [/listactive/, list('DP-1: /p/old.png\n')]]), new Map([['DP-1', '/p/new.png']])),
+    /did not show/));
+test('default give-up message names 2 s', async () => {
+    const quick = makeHyprpaper({intervalMs: 10, limitMs: 2000});
+    assertEqual(quick.timeoutMessage(), 'hyprpaper did not show the new picture in 2 s');
+});
+test('show: non-zero exit throws with the output text', async () => assertRejects(
+    hyprpaper.show(fakeRunner([[/wallpaper/, {status: 1, stdout: 'error: failed to set wallpaper: Invalid monitor\n', stderr: ''}]]),
+        new Map([['A', '/a.png']])),
+    /hyprctl hyprpaper wallpaper.*Invalid monitor/));
+test('show: exit 0 with an error text throws', async () => assertRejects(
+    hyprpaper.show(fakeRunner([[/wallpaper/, {status: 0, stdout: 'error: bad path: x\n'}]]), new Map([['A', '/a.png']])),
+    /bad path/));
+test('shown parses the fixture', async () => {
+    const r = fakeRunner([[/listactive/, list(fixture('hyprpaper-listactive.txt'))]]);
+    assertDeepEqual([...(await hyprpaper.shown(r)).entries()], [
+        ['DP-1', '/run/user/1000/wayland-air-raid-map/air-raid-map-1920x1080@1-3.png'],
+        ['eDP-1', '/home/u/My Pictures/air raid.png']]);
+});
+test('shown skips lines with an empty or relative path', async () => {
+    const r = fakeRunner([[/listactive/, list('A: \nB: rel.png\nC: /c.png\ngarbage\n')]]);
+    assertDeepEqual([...(await hyprpaper.shown(r)).entries()], [['C', '/c.png']]);
+});
+test('shown: failure throws', async () => assertRejects(
+    hyprpaper.shown(fakeRunner([[/listactive/, {status: 1, stdout: 'error: can\'t send: failed to connect to hyprpaper (is it running?)\n'}]])),
+    /listactive.*is it running/));
+test('shown: exit 0 with an error text throws', async () => assertRejects(
+    hyprpaper.shown(fakeRunner([[/listactive/, list('error: can\'t send: no XDG_RUNTIME_DIR\n')]])),
+    /no XDG_RUNTIME_DIR/));
+test('save returns outputs object', async () => {
+    const r = fakeRunner([[/listactive/, list('DP-1: /p/a.png\n')]]);
+    assertDeepEqual(await hyprpaper.save(r), {outputs: {'DP-1': '/p/a.png'}});
+});
+test('restore skips missing files', async () => {
+    const r = fakeRunner([[/wallpaper/, OK]]);
+    await hyprpaper.restore(r, {outputs: {A: '/nonexistent/x.png'}});
+    assertEqual(r.calls.length, 0);
+});
+test('restore shows existing files only', async () => {
+    const existing = GLib.build_filenamev([dir, 'fixtures', 'hyprpaper-listactive.txt']);
+    const r = fakeRunner([[/wallpaper/, OK], [/listactive/, list(`A: ${existing}\n`)]]);
+    await hyprpaper.restore(r, {outputs: {A: existing, B: '/nonexistent/x.png'}});
+    assertDeepEqual(r.calls[0], ['hyprctl', 'hyprpaper', 'wallpaper', `A, ${existing}, cover`]);
+    assertEqual(r.calls.filter(c => c[2] === 'wallpaper').length, 1);
+});
+
+run();
