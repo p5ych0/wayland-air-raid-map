@@ -36,6 +36,21 @@ test('detect: sway, then niri', () => {
     assertEqual(detectCompositor({NIRI_SOCKET: '/n'}).name, 'niri');
 });
 test('detect: none', () => assertEqual(detectCompositor({}), null));
+test('detect: a stale Hyprland variable loses to a compositor whose socket exists', () => {
+    const env = {XDG_RUNTIME_DIR: '/run/user/1000', HYPRLAND_INSTANCE_SIGNATURE: 'old', SWAYSOCK: '/s', NIRI_SOCKET: '/n'};
+    assertEqual(detectCompositor(env, path => path === '/n').name, 'niri');
+    assertEqual(detectCompositor(env, path => path === '/s' || path === '/n').name, 'sway');
+});
+test('detect: no socket exists gives the first compositor that is set', () => {
+    const env = {XDG_RUNTIME_DIR: '/run/user/1000', HYPRLAND_INSTANCE_SIGNATURE: 'old', SWAYSOCK: '/s'};
+    assertEqual(detectCompositor(env, () => false).name, 'hyprland');
+});
+test('detect: the default check uses the file system', () => {
+    const dir = GLib.dir_make_tmp('sock-XXXXXX');
+    GLib.file_set_contents(`${dir}/niri.sock`, '');
+    const env = {XDG_RUNTIME_DIR: dir, HYPRLAND_INSTANCE_SIGNATURE: 'gone', NIRI_SOCKET: `${dir}/niri.sock`};
+    assertEqual(detectCompositor(env).name, 'niri');
+});
 test('hyprland socket path', () => assertEqual(hyprland.socketPath(
     {XDG_RUNTIME_DIR: '/run/user/1000', HYPRLAND_INSTANCE_SIGNATURE: 'abc'}), '/run/user/1000/hypr/abc/.socket.sock'));
 test('sway and niri socket paths', () => {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import GLib from 'gi://GLib';
 import * as hyprland from './hyprland.js';
 import * as sway from './sway.js';
 import * as niri from './niri.js';
@@ -9,12 +10,20 @@ const ORDER = [
     ['NIRI_SOCKET', niri],
 ];
 
-export function detectCompositor(env) {
-    for (const [variable, compositor] of ORDER) {
-        if (env[variable])
-            return compositor;
-    }
-    return null;
+const socketExists = path => GLib.file_test(path, GLib.FileTest.EXISTS);
+
+// The compositor of this session. The systemd user manager can keep a variable of an
+// earlier session (for example HYPRLAND_INSTANCE_SIGNATURE after a change to Sway), so
+// the first compositor whose variable is set and whose socket exists wins. If no socket
+// exists, the first compositor whose variable is set: the caller then sees that the
+// session ended. exists is for tests.
+export function detectCompositor(env, exists = socketExists) {
+    const set = ORDER.filter(([variable]) => env[variable]).map(([, compositor]) => compositor);
+    const live = set.find(compositor => {
+        const socket = compositor.socketPath(env);
+        return socket !== null && exists(socket);
+    });
+    return live ?? set[0] ?? null;
 }
 
 // 'WxH@S[,WxH@S...]': physical sizes, kept exactly. Same grammar as core/layout.js.
