@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: MIT
 import GLib from 'gi://GLib';
 import {test, run, assertEqual, assertDeepEqual, assertTrue, assertThrows, assertRejects} from '../lib/assert.js';
+import {fakeRunner as tableRunner} from '../lib/fake-runner.js';
 import * as hyprland from '../../compositors/hyprland.js';
 import * as sway from '../../compositors/sway.js';
 import * as niri from '../../compositors/niri.js';
 import {detectCompositor, readMonitors} from '../../compositors/index.js';
 
+const fakeRunner = result => tableRunner([[/./, result]]);
+
 function fixture(file) {
     const path = GLib.build_filenamev([GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]), 'fixtures', 'outputs', file]);
     return new TextDecoder().decode(GLib.file_get_contents(path)[1]);
-}
-
-function fakeRunner(result) {
-    const runner = {calls: [], run: async argv => { runner.calls.push(argv); return result; }};
-    return runner;
 }
 
 for (const [name, mod] of [['hyprland', hyprland], ['sway', sway], ['niri', niri]]) {
@@ -70,6 +68,36 @@ test('readMonitors: override runs no command', async () => {
         {name: 'OUT-1', width: 1920, height: 1080, scale: 1},
         {name: 'OUT-2', width: 3840, height: 2160, scale: 2}]);
     assertEqual(runner.calls.length, 0);
+});
+test('readMonitors: override keeps exact physical size', async () => {
+    const runner = fakeRunner({});
+    assertDeepEqual(await readMonitors(hyprland, runner, {AIR_RAID_MAP_DISPLAY: '1921x1081@1.5'}),
+        [{name: 'OUT-1', width: 1921, height: 1081, scale: 1.5}]);
+});
+test('readMonitors: bad override throws', async () => {
+    await assertRejects(readMonitors(hyprland, fakeRunner({}), {AIR_RAID_MAP_DISPLAY: 'nonsense'}), /Bad display override/);
+});
+
+const one = (w, h) => [w, h];
+test('hyprland: transform 2 does not swap; 5 and 7 swap', () => {
+    const at = t => hyprland.parse(JSON.stringify([{name: 'A', width: 1920, height: 1080, scale: 1, transform: t}]))[0];
+    assertDeepEqual([at(2).width, at(2).height], one(1920, 1080));
+    for (const t of [5, 7])
+        assertDeepEqual([at(t).width, at(t).height], one(1080, 1920));
+});
+test('sway: transform 180 does not swap; flipped-90 and flipped-270 swap', () => {
+    const at = t => sway.parse(JSON.stringify([{name: 'A', active: true, scale: 1, transform: t,
+        current_mode: {width: 1920, height: 1080}}]))[0];
+    assertDeepEqual([at('180').width, at('180').height], one(1920, 1080));
+    for (const t of ['flipped-90', 'flipped-270'])
+        assertDeepEqual([at(t).width, at(t).height], one(1080, 1920));
+});
+test('niri: transform 180 does not swap; Flipped90 and Flipped270 swap', () => {
+    const at = t => niri.parse(JSON.stringify({A: {name: 'A', current_mode: 0, modes: [{width: 1920, height: 1080}],
+        logical: {scale: 1, transform: t}}}))[0];
+    assertDeepEqual([at('180').width, at('180').height], one(1920, 1080));
+    for (const t of ['Flipped90', 'Flipped270'])
+        assertDeepEqual([at(t).width, at(t).height], one(1080, 1920));
 });
 
 run();

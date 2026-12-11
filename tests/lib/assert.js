@@ -40,6 +40,11 @@ export function assertTrue(value, msg) {
     if (!value) throw new Error(msg || `expected a truthy value, got ${describe(value)}`);
 }
 
+export function assertNear(actual, expected, tolerance, msg) {
+    if (!(Math.abs(actual - expected) <= tolerance))
+        throw new Error(`${msg ? `${msg}: ` : ''}expected ${expected} +- ${tolerance}, got ${actual}`);
+}
+
 export function assertThrows(fn, msg) {
     try {
         fn();
