@@ -64,6 +64,7 @@ async function main() {
     const compositor = detectCompositor(env);
     if (!compositor) throw new Error(NO_COMPOSITOR);
     // Before the wallpaper program check: after the session the program does not run.
+    // A missing socket variable is a run error (exit 1).
     if (sessionEnded(compositor, env)) {
         await stopTimer();
         return;
@@ -81,11 +82,9 @@ async function main() {
         base,
         labelMode: choice(env, 'AIR_RAID_MAP_LABEL_MODE', LABEL_MODES, backend.labelMode),
     });
-    if (result.sessionEnded) {
-        await stopTimer();
-        return;
-    }
     for (const warning of result.warnings) warn(warning);
+    // The session ended during the run: the run error is a warning above.
+    if (result.sessionEnded) await stopTimer();
 }
 
 // Soup and the commands complete in the GLib main loop.

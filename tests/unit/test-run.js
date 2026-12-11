@@ -68,7 +68,7 @@ function fakeBackend(fileNames = 'stable', name = fileNames === 'stable' ? 'awww
             if (backend.shownError) throw new Error(backend.shownError);
             return new Map(backend.map);
         },
-        async show(runner, map) {
+        async show(_runner, map) {
             backend.shows.push(new Map(map));
             if (backend.showError) throw new Error(backend.showError);
             for (const [output, path] of map) backend.map.set(output, path);
@@ -272,9 +272,40 @@ test('missing socket ends the session', () => withRun(async ({server, paths, bac
     assertDeepEqual(runtimeFiles(paths), []);
 }));
 
-test('no socket path ends the session', () => withRun(async ({server, once}) => {
-    const result = await once({compositor: fakeCompositor(null)});
+test('no socket path is a run error that names the variable', () => withRun(async ({server, backend, once}) => {
+    await assertRejects(once({compositor: fakeCompositor(null)}), /^No compositor socket: SWAYSOCK is not set\.$/);
+    const hyprland = {...fakeCompositor(null), name: 'hyprland'};
+    await assertRejects(once({compositor: hyprland, env: {HYPRLAND_INSTANCE_SIGNATURE: 'abc'}}),
+        /^No compositor socket: XDG_RUNTIME_DIR is not set\.$/);
+    assertEqual(server.hits.size, 0);
+    assertEqual(backend.shows.length, 0);
+}));
+
+test('a run error after the socket is gone ends the session', () => withRun(async ({server, socket, backend, once}) => {
+    await once();
+    server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
+    const show = backend.show;
+    backend.show = async (runner, map) => {
+        GLib.unlink(socket);
+        backend.showError = 'awww img failed';
+        await show(runner, map);
+    };
+    const result = await once({now: now + 20000});
     assertEqual(result.sessionEnded, true);
+    assertEqual(result.drew, false);
+    assertDeepEqual(result.warnings, ['awww img failed (the session ended)']);
+}));
+
+test('no monitor list after the socket is gone ends the session', () => withRun(async ({ctx, socket, server, runner, once}) => {
+    ctx.monitorError = 'no answer';
+    const run = runner.run;
+    runner.run = async argv => {
+        GLib.unlink(socket);
+        return run.call(runner, argv);
+    };
+    const result = await once();
+    assertEqual(result.sessionEnded, true);
+    assertDeepEqual(result.warnings, ['No monitor list: fake-outputs failed with status 1: no answer (the session ended)']);
     assertEqual(server.hits.size, 0);
 }));
 
@@ -397,6 +428,29 @@ test('unique names: a failed query keeps the old picture until the show call', (
         const second = await once({now: now + 20000});
         assertEqual(second.drew, true);
         assertTrue(filesAtShow.includes(GLib.path_get_basename(first.shown.get('A'))), 'the old picture was deleted before the show call');
+        assertDeepEqual(pictureFiles(paths), [GLib.path_get_basename(second.shown.get('A'))]);
+    }, {fileNames: 'unique'}));
+
+// The state write failed or the run was killed after a show call: an output can show a
+// file of ours that is in the saved wanted map but is not the saved picture.
+test('a failed query keeps the files of the saved wanted map in the start sweep', () =>
+    withRun(async ({server, paths, backend, once}) => {
+        await once();
+        const shownFile = `${paths.runtimeDir}/picture-1920x1080@1-${now - 1000}.png`;
+        GLib.file_set_contents(shownFile, 'x');
+        const state = readJson(paths.statePath, null);
+        GLib.file_set_contents(paths.statePath, JSON.stringify({...state, wanted: {A: shownFile}}));
+        server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
+        backend.shownError = 'hyprctl hyprpaper listactive failed';
+        let filesAtShow = null;
+        const show = backend.show;
+        backend.show = async (runner, map) => {
+            filesAtShow = pictureFiles(paths);
+            await show(runner, map);
+        };
+        const second = await once({now: now + 20000});
+        assertEqual(second.drew, true);
+        assertTrue(filesAtShow.includes(GLib.path_get_basename(shownFile)), 'the file of the saved wanted map was deleted before the show call');
         assertDeepEqual(pictureFiles(paths), [GLib.path_get_basename(second.shown.get('A'))]);
     }, {fileNames: 'unique'}));
 
@@ -664,6 +718,7 @@ function mainEnv(dir, server) {
     writeScript(`${dir}/bin/awww`, `#!/bin/sh
 echo "awww $*" >> '${dir}/calls'
 case "$1" in
+img) if [ -n "$FAKE_AWWW_LOGOUT" ]; then rm -f '${dir}/sway.sock'; echo 'awww: daemon is gone' >&2; exit 1; fi ;;
 query) if [ -f '${dir}/shown.json' ]; then cat '${dir}/shown.json'; else echo '{}'; fi ;;
 esac
 exit 0
@@ -728,6 +783,26 @@ test('main stops the timer when the session ended', () => withRun(async ({dir}) 
     const result = await runMain(env);
     assertDeepEqual(result, {status: 0, stdout: 'wayland-air-raid-map: the session ended; stopping the timer\n', stderr: ''});
     assertDeepEqual(calls(dir), ['systemctl --user stop --no-block wayland-air-raid-map.timer']);
+}));
+
+test('main exits 0 and stops the timer when the session ends during the run', () => withRun(async ({server, dir}) => {
+    const env = {...mainEnv(dir, server), FAKE_AWWW_LOGOUT: '1'};
+    let result;
+    await withDaemon(dir, async () => {
+        result = await runMain(env);
+    });
+    assertEqual(result.status, 0, result.stderr);
+    assertEqual(result.stdout, 'wayland-air-raid-map: the session ended; stopping the timer\n');
+    assertTrue(/^wayland-air-raid-map: warning: awww img failed \(status 1\): awww: daemon is gone \(the session ended\)\n$/.test(result.stderr),
+        result.stderr);
+    assertEqual(calls(dir).at(-1), 'systemctl --user stop --no-block wayland-air-raid-map.timer');
+}));
+
+test('main exits 1 when the compositor socket variable is missing', () => withRun(async ({dir}) => {
+    const env = {...mainEnv(dir, null), SWAYSOCK: null, HYPRLAND_INSTANCE_SIGNATURE: 'abc', XDG_RUNTIME_DIR: null};
+    const result = await runMain(env);
+    assertDeepEqual(result, {status: 1, stdout: '', stderr: 'wayland-air-raid-map: No compositor socket: XDG_RUNTIME_DIR is not set.\n'});
+    assertDeepEqual(calls(dir), []);
 }));
 
 test('main exits 0 with a warning when the timer does not stop', () => withRun(async ({dir}) => {

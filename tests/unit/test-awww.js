@@ -29,7 +29,7 @@ test('show with an empty map makes no call', async () => {
 });
 test('show: non-zero exit throws with stderr', async () => assertRejects(
     awww.show(fakeRunner([[/^awww img/, {status: 1, stdout: '', stderr: 'daemon not running\n'}]]), new Map([['A', '/a.png']])),
-    /awww.*daemon not running/));
+    /^awww img failed \(status 1\): daemon not running$/));
 test('shown parses JSON', async () => {
     const r = fakeRunner([[/^awww query --json/, queryOk(fixture('awww-query.json'))]]);
     assertDeepEqual([...(await awww.shown(r)).entries()], EXPECTED);
@@ -46,7 +46,7 @@ test('shown falls back to text when --json is unknown', async () => {
 });
 test('shown: text query failure throws', async () => assertRejects(
     awww.shown(fakeRunner([[/--json/, {status: 1, stderr: 'x'}], [/^awww query$/, {status: 1, stderr: 'no daemon\n'}]])),
-    /awww.*no daemon/));
+    /^awww query failed \(status 1\): no daemon$/));
 test('save returns outputs object', async () => {
     const r = fakeRunner([[/^awww query --json/, queryOk(fixture('awww-query.json'))]]);
     assertDeepEqual(await awww.save(r), {outputs: {'DP-1': '/home/u/w.png', 'eDP-1': '/home/u/My Pictures/air raid, map.png'}});

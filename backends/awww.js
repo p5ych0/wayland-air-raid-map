@@ -5,8 +5,9 @@ import GLib from 'gi://GLib';
 
 const TEXT_LINE = /^(?:[^\s:]*: )?([^\s:]+): \d+x\d+, scale: \S+, currently displaying: (image|color): (.*)$/;
 
-function failure(binary, argv, result) {
-    return new Error(`${binary} ${argv.join(' ')} failed (status ${result.status}): ${result.stderr.trim()}`);
+// argv starts with the program name.
+function failure(argv, result) {
+    return new Error(`${argv.join(' ')} failed (status ${result.status}): ${result.stderr.trim()}`);
 }
 
 // JSON form: {"<namespace>": [{name, width, height, scale, displaying: {image: PATH} | {color: "#..."}}]}
@@ -51,7 +52,7 @@ export function makeAwww(binary = 'awww') {
             }
             const text = [binary, 'query'];
             const result = await runner.run(text);
-            if (result.status !== 0) throw failure(binary, text, result);
+            if (result.status !== 0) throw failure(text, result);
             return parseText(result.stdout);
         },
 
@@ -65,7 +66,7 @@ export function makeAwww(binary = 'awww') {
                 const argv = [binary, 'img', '-o', outputs.join(','), '--resize', 'crop',
                     '--transition-type', 'none', path];
                 const result = await runner.run(argv);
-                if (result.status !== 0) throw failure(binary, argv.slice(0, 2), result);
+                if (result.status !== 0) throw failure(argv.slice(0, 2), result);
             }
         },
 

@@ -39,14 +39,33 @@ function readState(path) {
             ? state.monitors : null,
         renderKey: typeof state.renderKey === 'string' ? state.renderKey : '',
         pictures: isObject(state.pictures) ? state.pictures : {},
+        wanted: isObject(state.wanted) ? Object.values(state.wanted).filter(p => typeof p === 'string') : [],
     };
 }
 
-// The session ended when the compositor socket is gone (spec 5.4, step 0). A
-// compositor without a socket path in env has no session either.
-export function sessionEnded(compositor, env) {
+// The variables that each compositor needs for its socket path, in the order to check.
+const SOCKET_VARIABLES = {
+    hyprland: ['XDG_RUNTIME_DIR', 'HYPRLAND_INSTANCE_SIGNATURE'],
+    sway: ['SWAYSOCK'],
+    niri: ['NIRI_SOCKET'],
+};
+
+// The socket path of the compositor. A missing variable is a run error, not the end of
+// the session: the program cannot tell if the session runs.
+function socketOf(compositor, env) {
     const socket = compositor.socketPath(env);
-    return !socket || !GLib.file_test(socket, GLib.FileTest.EXISTS);
+    if (socket) return socket;
+    const variables = SOCKET_VARIABLES[compositor.name] ?? [];
+    const missing = variables.find(variable => !env[variable]) ?? variables[0] ?? 'the socket variable';
+    throw new Error(`No compositor socket: ${missing} is not set.`);
+}
+
+const socketGone = socket => !GLib.file_test(socket, GLib.FileTest.EXISTS);
+
+// The session ended when the compositor socket is gone (spec 5.4, step 0). Throws if
+// env gives no socket path.
+export function sessionEnded(compositor, env) {
+    return socketGone(socketOf(compositor, env));
 }
 
 // The monitors now, and their picture groups. If the compositor gives no list, the
@@ -155,11 +174,25 @@ function applyResponse(feed, settled, accept) {
 // in the state file, or an error while drawing, writing or showing a picture. After a
 // run error the state file does not change, so the next run tries again.
 // version is the program version in the render key (core/view.js renderKey).
-export async function runOnce({session, env, runner, compositor, backend, paths, now, base,
-    labelMode = backend.labelMode, version = VERSION}) {
+//
+// A run error while the compositor socket is gone is the end of the session too: at
+// logout the wallpaper program and the compositor stop during the run, and the failure
+// banner must not start. The result then has sessionEnded true and the error as a warning.
+export async function runOnce(options) {
     // Step 0: no request and no command after the session ended.
-    if (sessionEnded(compositor, env))
+    const socket = socketOf(options.compositor, options.env);
+    if (socketGone(socket))
         return {sessionEnded: true, drew: false, shown: new Map(), warnings: []};
+    try {
+        return await runSteps(options);
+    } catch (e) {
+        if (!socketGone(socket)) throw e;
+        return {sessionEnded: true, drew: false, shown: new Map(), warnings: [`${messageOf(e)} (the session ended)`]};
+    }
+}
+
+async function runSteps({session, env, runner, compositor, backend, paths, now, base,
+    labelMode = backend.labelMode, version = VERSION}) {
     const warnings = [];
     const state = readState(paths.statePath);
     // Before the requests: a run that cannot draw does not poll the server.
@@ -221,8 +254,10 @@ export async function runOnce({session, env, runner, compositor, backend, paths,
     // Earlier runs that were killed or failed can have left files: delete them before
     // this run makes new ones, so the folder holds two files for each group or fewer.
     // The files on screen stay. The saved pictures stay unless this run replaces them
-    // and the query says that no current output shows them.
-    const kept = [...onScreen.values(), ...(drew && queried ? [] : previous.values())];
+    // and the query says that no current output shows them. Without a query, the saved
+    // wanted files stay too: after a failed state write or a kill after the show call,
+    // they can differ from the saved pictures.
+    const kept = [...onScreen.values(), ...(drew && queried ? [] : [...previous.values(), ...state.wanted])];
     sweepRuntimeDir(dir, new Set(kept), warnings);
     let finished = false;
     try {
