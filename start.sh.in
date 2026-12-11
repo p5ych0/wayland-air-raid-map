@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The start command (spec 5.7). The compositor start line runs it. It copies the
+# session variables that are set into the systemd user manager, then starts the
+# timer. It always exits 0, so a failure here never stops the compositor start.
+# install.sh installs this file as "start".
+
+log() {
+    if command -v logger >/dev/null 2>&1; then
+        logger -t wayland-air-raid-map "$1"
+    else
+        echo "wayland-air-raid-map: $1" >&2
+    fi
+}
+
+names=
+for name in WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK NIRI_SOCKET; do
+    if eval "[ -n \"\${$name+x}\" ]"; then
+        names="$names $name"
+    fi
+done
+
+if [ -n "$names" ]; then
+    # shellcheck disable=SC2086 # The names have no spaces or wildcards.
+    systemctl --user import-environment $names || log "systemctl import-environment failed"
+fi
+systemctl --user start wayland-air-raid-map.timer || log "systemctl start wayland-air-raid-map.timer failed"
+exit 0
