@@ -25,35 +25,45 @@ function usesLua(hyprlandVersion) {
     return version[0] > 0 || version[1] >= 55;
 }
 
+// Quoting for the generated lines. Lua and KDL strings: escape \ and ". Sway and
+// hyprland.conf pass the rest of the line to sh -c: single quotes unless the path is plain.
+const inString = cmd => cmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+const inShell = cmd => (/^[A-Za-z0-9_./-]+$/.test(cmd) ? cmd : `'${cmd.replace(/'/g, "'\\''")}'`);
+const CONTROL = /[\x00-\x1f\x7f]/;
+
 // The config file and the line for a compositor. configHome: the folder for
 // ~/.config (XDG_CONFIG_HOME). niriConfig: the NIRI_CONFIG path, if set.
 export function startTarget({compositor, hyprlandVersion = null, home, cmd, configHome = `${home}/.config`, niriConfig = ''}) {
+    if (CONTROL.test(cmd)) throw new Error(`The install path contains a control character: ${cmd}`);
     switch (compositor) {
     case 'hyprland':
         if (usesLua(hyprlandVersion)) {
-            return {file: `${configHome}/hypr/hyprland.lua`, markers: LUA,
-                line: `hl.on("hyprland.start", function() hl.exec_cmd("${cmd}") end)`};
+            return {file: `${configHome}/hypr/hyprland.lua`, markers: LUA, forms: [inString(cmd)],
+                line: `hl.on("hyprland.start", function() hl.exec_cmd("${inString(cmd)}") end)`};
         }
-        return {file: `${configHome}/hypr/hyprland.conf`, markers: HASH, line: `exec-once = ${cmd}`};
+        return {file: `${configHome}/hypr/hyprland.conf`, markers: HASH, forms: [inShell(cmd), cmd], line: `exec-once = ${inShell(cmd)}`};
     case 'sway':
-        return {file: `${configHome}/sway/config`, markers: HASH, line: `exec ${cmd}`};
+        return {file: `${configHome}/sway/config`, markers: HASH, forms: [inShell(cmd), cmd], line: `exec ${inShell(cmd)}`};
     case 'niri':
-        return {file: niriConfig || `${configHome}/niri/config.kdl`, markers: KDL, line: `spawn-at-startup "${cmd}"`};
+        return {file: niriConfig || `${configHome}/niri/config.kdl`, markers: KDL, forms: [inString(cmd)], line: `spawn-at-startup "${inString(cmd)}"`};
     default:
         throw new Error(`Unknown compositor: ${compositor}`);
     }
 }
 
-// True if cmd is on a line before any comment marker of that line.
-function hasCommand(configText, cmd, markers) {
-    for (const line of String(configText ?? '').split('\n')) {
-        const at = line.indexOf(cmd);
-        if (at < 0) continue;
-        const comment = Math.min(...markers.map(m => {
-            const i = line.indexOf(m);
-            return i < 0 ? Infinity : i;
-        }));
-        if (at < comment) return true;
+// The next character after the command must end the token.
+const TOKEN_END = /^(?:$|[\s"')\;])/;
+
+// True if one of the forms is on a line, and no comment marker comes before it.
+function hasCommand(configText, forms, markers) {
+    for (const line of String(configText ?? '').split(/\r?\n/)) {
+        for (const form of forms) {
+            for (let at = line.indexOf(form); at >= 0; at = line.indexOf(form, at + 1)) {
+                const before = line.slice(0, at);
+                if (markers.some(m => before.includes(m))) continue;
+                if (TOKEN_END.test(line.slice(at + form.length))) return true;
+            }
+        }
     }
     return false;
 }
@@ -63,5 +73,5 @@ export function startLine({compositor, hyprlandVersion = null, targetActive, man
     if (targetActive && managerEnv?.[variable])
         return {needed: false, reason: 'graphical-session.target is active; the timer starts with it'};
     const target = startTarget({compositor, hyprlandVersion, home, cmd, configHome, niriConfig});
-    return {needed: true, file: target.file, line: target.line, present: hasCommand(configText, cmd, target.markers)};
+    return {needed: true, file: target.file, line: target.line, present: hasCommand(configText, target.forms, target.markers)};
 }

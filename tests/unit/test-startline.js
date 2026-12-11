@@ -46,6 +46,69 @@ test('commented line is not present', () => {
     assertEqual(go({compositor: 'niri', configText: `/- spawn-at-startup "${CMD}"\n`}).present, false);
 });
 
+// Quoting (review round 1)
+const odd = {space: '/home/a b', dquote: '/home/a"b', squote: "/home/a'b", backslash: '/home/a\\b'};
+const startOf = home => `${home}/.local/share/wayland-air-raid-map/start`;
+const build = (compositor, home, hyprlandVersion = null) => startLine({...base, compositor, hyprlandVersion, home, cmd: startOf(home)});
+test('sway and hyprland.conf quote with single quotes', () => {
+    assertEqual(build('sway', '/home/a b').line, "exec '/home/a b/.local/share/wayland-air-raid-map/start'");
+    assertEqual(build('sway', "/home/a'b").line, "exec '/home/a'\\''b/.local/share/wayland-air-raid-map/start'");
+    assertEqual(build('sway', '/home/a"b').line, "exec '/home/a\"b/.local/share/wayland-air-raid-map/start'");
+    assertEqual(build('sway', '/home/a\\b').line, "exec '/home/a\\b/.local/share/wayland-air-raid-map/start'");
+    assertEqual(build('hyprland', '/home/a b', '0.54.0').line, "exec-once = '/home/a b/.local/share/wayland-air-raid-map/start'");
+    assertEqual(build('hyprland', "/home/a'b", '0.54.0').line, "exec-once = '/home/a'\\''b/.local/share/wayland-air-raid-map/start'");
+    assertEqual(build('hyprland', '/home/a"b', '0.54.0').line, "exec-once = '/home/a\"b/.local/share/wayland-air-raid-map/start'");
+    assertEqual(build('hyprland', '/home/a\\b', '0.54.0').line, "exec-once = '/home/a\\b/.local/share/wayland-air-raid-map/start'");
+});
+test('lua and KDL escape backslash and double quote', () => {
+    assertEqual(build('hyprland', '/home/a"b', '0.57.0').line, 'hl.on("hyprland.start", function() hl.exec_cmd("/home/a\\"b/.local/share/wayland-air-raid-map/start") end)');
+    assertEqual(build('hyprland', '/home/a\\b', '0.57.0').line.includes('exec_cmd("/home/a\\\\b/'), true);
+    assertEqual(build('niri', '/home/a"b').line, 'spawn-at-startup "/home/a\\"b/.local/share/wayland-air-raid-map/start"');
+    assertEqual(build('niri', '/home/a\\b').line, 'spawn-at-startup "/home/a\\\\b/.local/share/wayland-air-raid-map/start"');
+    assertEqual(build('niri', '/home/a b').line, 'spawn-at-startup "/home/a b/.local/share/wayland-air-raid-map/start"');
+    assertEqual(build('hyprland', "/home/a'b", '0.57.0').line.includes("a'b"), true);
+});
+test('a generated line is found as present, in every form', () => {
+    for (const home of Object.values(odd)) {
+        for (const [c, v] of [['sway', null], ['hyprland', '0.54.0'], ['hyprland', '0.57.0'], ['niri', null]]) {
+            const r = build(c, home, v);
+            const again = startLine({...base, compositor: c, hyprlandVersion: v, home, cmd: startOf(home), configText: `${r.line}\n`});
+            assertEqual(again.present, true, `${c} ${home}`);
+        }
+    }
+});
+test('a control character in the path throws', () => {
+    let message = '';
+    try { build('sway', '/home/a\nb'); } catch (e) { message = e.message; }
+    assertEqual(message, `The install path contains a control character: ${startOf('/home/a\nb')}`);
+    let threw = false;
+    try { build('niri', '/home/a\tb'); } catch (e) { threw = true; }
+    assertEqual(threw, true);
+});
+test('comment markers inside the path are not comments', () => {
+    assertEqual(build('hyprland', '/home/a--b', '0.57.0').present, false);
+    const h = '/home/a--b';
+    assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.57.0', home: h, cmd: startOf(h), configText: `hl.exec_cmd("${startOf(h)}")`}).present, true);
+    const n = '/home/a//b';
+    assertEqual(startLine({...base, compositor: 'niri', home: n, cmd: startOf(n), configText: `spawn-at-startup "${startOf(n)}"`}).present, true);
+    const s = '/home/a#b';
+    assertEqual(startLine({...base, home: s, cmd: startOf(s), configText: `exec '${startOf(s)}'`}).present, true);
+});
+test('a command that only starts with the path does not match', () => {
+    assertEqual(go({configText: `exec ${CMD}-old\n`}).present, false);
+    assertEqual(go({configText: `exec ${CMD}x\n`}).present, false);
+    assertEqual(go({configText: `exec ${CMD}\n`}).present, true);
+    assertEqual(go({configText: `bindsym a exec ${CMD}; foo\n`}).present, true);
+});
+test('CRLF config', () => {
+    assertEqual(go({configText: `set $a 1\r\nexec ${CMD}\r\n`}).present, true);
+    assertEqual(go({configText: `# exec ${CMD}\r\n`}).present, false);
+});
+test('version forms', () => {
+    assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.55.0-beta'}).file, `${HOME}/.config/hypr/hyprland.lua`);
+    assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.9.4'}).file, `${HOME}/.config/hypr/hyprland.conf`);
+});
+
 // install-cli through runCli
 const out = r => JSON.parse(r.stdout);
 const opts = (env, table, extra = {}) => ({env, runner: fakeRunner(table), procNames: new Set(), readFile: () => null, ...extra});
