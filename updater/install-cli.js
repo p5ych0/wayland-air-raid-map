@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: MIT
+// Helper for install.sh: gjs -m updater/install-cli.js <command> [args]
+//   detect           -> {compositor, backend}
+//   startline        -> the startLine result for this session (spec 5.8)
+//   save             -> {backend, outputs}: the wallpaper now, for uninstall
+//   restore <file>   -> gives the saved wallpaper back
+// Success: JSON on stdout, exit 0. Failure: one line on stderr, exit 1.
+import GLib from 'gi://GLib';
+import System from 'system';
+import {detectBackend} from '../backends/index.js';
+import {detectCompositor} from '../compositors/index.js';
+import {realRunner} from './command.js';
+import {processNames} from './processes.js';
+import {startLine} from './startline.js';
+
+const NAME = 'wayland-air-raid-map';
+const NO_COMPOSITOR = 'No supported compositor: HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK and NIRI_SOCKET are not set.';
+
+const oneLine = text => String(text).replace(/\s*\n\s*/g, ' ').trim();
+const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
+const ok = value => ({status: 0, stdout: `${JSON.stringify(value)}\n`, stderr: ''});
+const fail = text => ({status: 1, stdout: '', stderr: `${NAME}: ${oneLine(text)}`});
+
+function requireCompositor(env) {
+    const compositor = detectCompositor(env);
+    if (!compositor) throw new Error(NO_COMPOSITOR);
+    return compositor;
+}
+
+// 'tag' of `hyprctl version -j` without the leading v; null if anything fails.
+async function hyprlandVersion(runner) {
+    try {
+        const result = await runner.run(['hyprctl', 'version', '-j']);
+        if (result.status !== 0) return null;
+        const tag = JSON.parse(result.stdout).tag;
+        return typeof tag === 'string' ? tag.replace(/^v/, '') : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+async function isTargetActive(runner) {
+    try {
+        const result = await runner.run(['systemctl', '--user', 'is-active', 'graphical-session.target']);
+        return result.status === 0 && result.stdout.trim() === 'active';
+    } catch (e) {
+        return false;
+    }
+}
+
+async function managerEnvironment(runner) {
+    const env = {};
+    try {
+        const result = await runner.run(['systemctl', '--user', 'show-environment']);
+        if (result.status !== 0) return env;
+        for (const line of result.stdout.split('\n')) {
+            const at = line.indexOf('=');
+            if (at > 0) env[line.slice(0, at)] = line.slice(at + 1);
+        }
+    } catch (e) {
+        // No manager environment: the variable is missing.
+    }
+    return env;
+}
+
+async function startLineCommand({env, runner, readFile}) {
+    const compositor = requireCompositor(env);
+    const home = env.HOME;
+    if (!home) throw new Error('HOME is not set.');
+    const cmd = `${home}/.local/share/wayland-air-raid-map/start`;
+    const input = {
+        compositor: compositor.name,
+        hyprlandVersion: compositor.name === 'hyprland' ? await hyprlandVersion(runner) : null,
+        targetActive: await isTargetActive(runner),
+        managerEnv: await managerEnvironment(runner),
+        configText: '',
+        home,
+        cmd,
+        configHome: env.XDG_CONFIG_HOME || `${home}/.config`,
+        niriConfig: env.NIRI_CONFIG || '',
+    };
+    const first = startLine(input);
+    if (first.needed) input.configText = readFile(first.file) ?? '';
+    return startLine(input);
+}
+
+// argv: the arguments after the script name. Returns {status, stdout, stderr}.
+// readFile(path) returns the text, or null if the file does not exist.
+export async function runCli(argv, {env, runner, procNames, readFile}) {
+    try {
+        const [command, ...args] = argv;
+        switch (command) {
+        case 'detect': {
+            const compositor = requireCompositor(env);
+            return ok({compositor: compositor.name, backend: detectBackend(compositor.name, procNames).name});
+        }
+        case 'startline':
+            return ok(await startLineCommand({env, runner, readFile}));
+        case 'save': {
+            const compositor = requireCompositor(env);
+            const backend = detectBackend(compositor.name, procNames);
+            return ok({backend: backend.name, ...await backend.save(runner)});
+        }
+        case 'restore': {
+            if (!args[0]) throw new Error('restore needs the file of the saved wallpaper.');
+            const text = readFile(args[0]);
+            if (text === null) throw new Error(`${args[0]}: no such file`);
+            let saved;
+            try {
+                saved = JSON.parse(text);
+            } catch (e) {
+                throw new Error(`${args[0]}: cannot read the saved wallpaper: ${messageOf(e)}`);
+            }
+            const compositor = requireCompositor(env);
+            const backend = detectBackend(compositor.name, procNames);
+            if (saved?.backend !== backend.name)
+                throw new Error(`The saved wallpaper is from ${saved?.backend}, but ${backend.name} runs. Start ${saved?.backend} and try again.`);
+            await backend.restore(runner, saved);
+            return ok({restored: Object.keys(saved.outputs ?? {})});
+        }
+        default:
+            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, save or restore <file>.`);
+        }
+    } catch (e) {
+        return fail(messageOf(e));
+    }
+}
+
+function environment() {
+    const env = {};
+    for (const entry of GLib.get_environ()) {
+        const at = entry.indexOf('=');
+        if (at > 0) env[entry.slice(0, at)] = entry.slice(at + 1);
+    }
+    return env;
+}
+
+function readFile(path) {
+    if (!GLib.file_test(path, GLib.FileTest.EXISTS)) return null;
+    return new TextDecoder().decode(GLib.file_get_contents(path)[1]);
+}
+
+if (System.programInvocationName.endsWith('install-cli.js')) {
+    const loop = GLib.MainLoop.new(null, false);
+    let status = 0;
+    runCli(System.programArgs, {env: environment(), runner: realRunner, procNames: processNames(), readFile}).then(result => {
+        if (result.stdout) print(result.stdout.replace(/\n$/, ''));
+        if (result.stderr) printerr(result.stderr);
+        status = result.status;
+    }).finally(() => loop.quit());
+    loop.run();
+    System.exit(status);
+}
