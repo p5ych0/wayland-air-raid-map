@@ -5,7 +5,9 @@
 //   "error: <text>" on stdout and hyprctl exits with 1. `listactive` prints "MON: PATH" per line.
 // - hyprwm/hyprpaper src/ipc/IPC.cpp: the daemon accepts an absolute path that exists.
 // - hyprwm/hyprland-wiki content/hypr-ecosystem/user/hyprpaper.md (IPC section).
+// hyprctl runs std::filesystem::canonical on the path, so listactive reports the resolved path.
 import GLib from 'gi://GLib';
+import {canonicalPath} from '../updater/paths.js';
 
 const FIT_MODE = 'cover';
 const ACTIVE_LINE = /^([^\s:][^:]*): (\/.*)$/;
@@ -51,12 +53,20 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
 
         async show(runner, map) {
             if (map.size === 0) return;
+            // hyprctl joins the arguments with ',', so a comma cannot be escaped.
+            for (const [output, path] of map) {
+                for (const value of [output, path]) {
+                    if (value.includes(',')) throw new Error(`hyprpaper cannot use a name or path with a comma: ${value}`);
+                }
+            }
             for (const [output, path] of map)
                 await hyprctl(runner, ['hyprctl', 'hyprpaper', 'wallpaper', `${output}, ${path}, ${FIT_MODE}`]);
+            // hyprctl resolves symbolic links before it sends the path, so listactive shows that form.
+            const expected = [...map].map(([output, path]) => [output, canonicalPath(path)]);
             const start = GLib.get_monotonic_time();
             for (;;) {
                 const now = await backend.shown(runner);
-                if ([...map].every(([output, path]) => now.get(output) === path)) return;
+                if (expected.every(([output, path]) => now.get(output) === path)) return;
                 if ((GLib.get_monotonic_time() - start) / 1000 >= limitMs) throw new Error(backend.timeoutMessage());
                 await sleep(intervalMs);
             }

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
+import {removeTree} from '../lib/files.js';
 import {test, run, assertEqual, assertDeepEqual, assertRejects} from '../lib/assert.js';
 import {fakeRunner} from '../lib/fake-runner.js';
 import {hyprpaper, makeHyprpaper} from '../../backends/hyprpaper.js';
@@ -82,6 +84,34 @@ test('restore shows existing files only', async () => {
     await hyprpaper.restore(r, {outputs: {A: existing, B: '/nonexistent/x.png'}});
     assertDeepEqual(r.calls[0], ['hyprctl', 'hyprpaper', 'wallpaper', `A, ${existing}, cover`]);
     assertEqual(r.calls.filter(c => c[2] === 'wallpaper').length, 1);
+});
+test('show compares the canonical path that listactive reports', async () => {
+    const tmp = GLib.dir_make_tmp('hyprpaper-test-XXXXXX');
+    try {
+        const real = GLib.canonicalize_filename(tmp, null);
+        GLib.mkdir_with_parents(`${real}/real`, 0o755);
+        Gio.File.new_for_path(`${real}/link`).make_symbolic_link('real', null);
+        const r = fakeRunner([[/wallpaper/, OK], [/listactive/, list(`DP-1: ${real}/real/x.png\n`)]]);
+        await fast.show(r, new Map([['DP-1', `${real}/link/x.png`]]));
+        assertDeepEqual(r.calls[0], ['hyprctl', 'hyprpaper', 'wallpaper', `DP-1, ${real}/link/x.png, cover`]);
+    } finally {
+        removeTree(tmp);
+    }
+});
+test('show refuses a comma in an output name', async () => {
+    const r = fakeRunner([]);
+    await assertRejects(fast.show(r, new Map([['A,B', '/p/x.png']])), /hyprpaper cannot use a name or path with a comma: A,B/);
+    assertEqual(r.calls.length, 0);
+});
+test('show refuses a comma in a path', async () => {
+    const r = fakeRunner([]);
+    await assertRejects(fast.show(r, new Map([['A', '/p/x,y.png']])), /hyprpaper cannot use a name or path with a comma: \/p\/x,y.png/);
+    assertEqual(r.calls.length, 0);
+});
+test('show refuses a comma before any call is made for other outputs', async () => {
+    const r = fakeRunner([[/wallpaper/, OK]]);
+    await assertRejects(fast.show(r, new Map([['A', '/p/a.png'], ['B', '/p/b,c.png']])), /comma/);
+    assertEqual(r.calls.length, 0);
 });
 
 run();
