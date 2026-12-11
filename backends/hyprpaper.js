@@ -59,10 +59,11 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
                     if (value.includes(',')) throw new Error(`hyprpaper cannot use a name or path with a comma: ${value}`);
                 }
             }
+            // hyprctl resolves symbolic links before it sends the path, so listactive shows that form.
+            // A path that cannot be resolved (a link loop) fails here, before any call.
+            const expected = [...map].map(([output, path]) => [output, canonicalPath(path)]);
             for (const [output, path] of map)
                 await hyprctl(runner, ['hyprctl', 'hyprpaper', 'wallpaper', `${output}, ${path}, ${FIT_MODE}`]);
-            // hyprctl resolves symbolic links before it sends the path, so listactive shows that form.
-            const expected = [...map].map(([output, path]) => [output, canonicalPath(path)]);
             const start = GLib.get_monotonic_time();
             for (;;) {
                 const now = await backend.shown(runner);

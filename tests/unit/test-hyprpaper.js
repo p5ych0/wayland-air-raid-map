@@ -114,4 +114,17 @@ test('show refuses a comma before any call is made for other outputs', async () 
     assertEqual(r.calls.length, 0);
 });
 
+test('a symbolic link loop in the path makes no hyprctl call', async () => {
+    const tmp = GLib.dir_make_tmp('hyprpaper-test-XXXXXX');
+    try {
+        Gio.File.new_for_path(`${tmp}/a`).make_symbolic_link('b', null);
+        Gio.File.new_for_path(`${tmp}/b`).make_symbolic_link('a', null);
+        const r = fakeRunner([[/wallpaper/, OK], [/listactive/, list('')]]);
+        await assertRejects(fast.show(r, new Map([['DP-1', `${tmp}/a/x.png`]])), /Too many symbolic links/);
+        assertEqual(r.calls.length, 0);
+    } finally {
+        removeTree(tmp);
+    }
+});
+
 run();
