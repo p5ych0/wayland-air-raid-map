@@ -5,18 +5,22 @@ import GLib from 'gi://GLib';
 // the scan is skipped.
 export function processNames(procDir = '/proc') {
     const names = new Set();
+    const decoder = new TextDecoder();
     const dir = GLib.Dir.open(procDir, 0);
-    let entry;
-    while ((entry = dir.read_name()) !== null) {
-        if (!/^\d+$/.test(entry))
-            continue;
-        try {
-            const [, bytes] = GLib.file_get_contents(`${procDir}/${entry}/comm`);
-            names.add(new TextDecoder().decode(bytes).trim());
-        } catch (e) {
-            // The process ended.
+    try {
+        let entry;
+        while ((entry = dir.read_name()) !== null) {
+            if (!/^\d+$/.test(entry))
+                continue;
+            try {
+                const [, bytes] = GLib.file_get_contents(`${procDir}/${entry}/comm`);
+                names.add(decoder.decode(bytes).trim());
+            } catch (e) {
+                // The process ended.
+            }
         }
+    } finally {
+        dir.close();
     }
-    dir.close();
     return names;
 }

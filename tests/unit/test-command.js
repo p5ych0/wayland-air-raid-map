@@ -11,6 +11,11 @@ test('runCommand: timeout', async () => assertRejects(runCommand(['sleep', '10']
 test('runCommand: timeout message uses seconds', async () =>
     assertRejects(runCommand(['sleep', '10'], {timeoutMs: 1000}), /^sleep: no answer in 1 s$/));
 test('runCommand: missing program', async () => assertRejects(runCommand(['no-such-program-x']), /^no-such-program-x: not found$/));
+test('runCommand: timeout with a grandchild that holds the pipes', async () => {
+    const start = GLib.get_monotonic_time();
+    await assertRejects(runCommand(['sh', '-c', 'sleep 10; true'], {timeoutMs: 200}), /no answer/);
+    assertTrue(GLib.get_monotonic_time() - start < 1500000, 'took too long');
+});
 test('runCommand: realRunner.run is runCommand', () => assertTrue(realRunner.run === runCommand));
 test('runCommand: stderr is captured', async () =>
     assertEqual((await runCommand(['sh', '-c', 'echo oops >&2'])).stderr, 'oops\n'));

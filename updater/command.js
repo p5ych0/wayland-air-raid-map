@@ -21,14 +21,20 @@ export async function runCommand(argv, {timeoutMs = 5000} = {}) {
         throw e;
     }
     let timedOut = false;
+    const cancellable = new Gio.Cancellable();
     const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
         timedOut = true;
-        proc.force_exit();
+        try {
+            proc.force_exit();
+        } catch (e) {
+            // The process already ended.
+        }
+        cancellable.cancel();
         return GLib.SOURCE_REMOVE;
     });
     try {
         const [stdout, stderr] = await new Promise((resolve, reject) => {
-            proc.communicate_utf8_async(null, null, (p, res) => {
+            proc.communicate_utf8_async(null, cancellable, (p, res) => {
                 try {
                     resolve(p.communicate_utf8_finish(res).slice(1));
                 } catch (e) {
