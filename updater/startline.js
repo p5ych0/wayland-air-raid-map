@@ -30,20 +30,24 @@ function usesLua(hyprlandVersion) {
 const inString = cmd => cmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 const inShell = cmd => (/^[A-Za-z0-9_./-]+$/.test(cmd) ? cmd : `'${cmd.replace(/'/g, "'\\''")}'`);
 const CONTROL = /[\x00-\x1f\x7f]/;
+// The Sway and hyprland.conf parsers expand $ and read # as a comment; quotes do not help.
+const PARSER_CHAR = /[$#`]/;
 
 // The config file and the line for a compositor. configHome: the folder for
 // ~/.config (XDG_CONFIG_HOME). niriConfig: the NIRI_CONFIG path, if set.
 export function startTarget({compositor, hyprlandVersion = null, home, cmd, configHome = `${home}/.config`, niriConfig = ''}) {
     if (CONTROL.test(cmd)) throw new Error(`The install path contains a control character: ${cmd}`);
+    if ((compositor === 'sway' || (compositor === 'hyprland' && !usesLua(hyprlandVersion))) && PARSER_CHAR.test(cmd))
+        throw new Error(`The install path contains a character that the compositor config cannot hold: ${PARSER_CHAR.exec(cmd)[0]}`);
     switch (compositor) {
     case 'hyprland':
         if (usesLua(hyprlandVersion)) {
-            return {file: `${configHome}/hypr/hyprland.lua`, markers: LUA, forms: [inString(cmd)],
-                line: `hl.on("hyprland.start", function() hl.exec_cmd("${inString(cmd)}") end)`};
+            return {file: `${configHome}/hypr/hyprland.lua`, markers: LUA, forms: [inString(inShell(cmd)), inString(cmd)],
+                line: `hl.on("hyprland.start", function() hl.exec_cmd("${inString(inShell(cmd))}") end)`};
         }
-        return {file: `${configHome}/hypr/hyprland.conf`, markers: HASH, forms: [inShell(cmd), cmd], line: `exec-once = ${inShell(cmd)}`};
+        return {file: `${configHome}/hypr/hyprland.conf`, markers: HASH, forms: [inShell(cmd), `"${inString(cmd)}"`, cmd], line: `exec-once = ${inShell(cmd)}`};
     case 'sway':
-        return {file: `${configHome}/sway/config`, markers: HASH, forms: [inShell(cmd), cmd], line: `exec ${inShell(cmd)}`};
+        return {file: `${configHome}/sway/config`, markers: HASH, forms: [inShell(cmd), `"${inString(cmd)}"`, cmd], line: `exec ${inShell(cmd)}`};
     case 'niri':
         return {file: niriConfig || `${configHome}/niri/config.kdl`, markers: KDL, forms: [inString(cmd)], line: `spawn-at-startup "${inString(cmd)}"`};
     default:

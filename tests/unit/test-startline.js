@@ -60,13 +60,34 @@ test('sway and hyprland.conf quote with single quotes', () => {
     assertEqual(build('hyprland', '/home/a"b', '0.54.0').line, "exec-once = '/home/a\"b/.local/share/wayland-air-raid-map/start'");
     assertEqual(build('hyprland', '/home/a\\b', '0.54.0').line, "exec-once = '/home/a\\b/.local/share/wayland-air-raid-map/start'");
 });
-test('lua and KDL escape backslash and double quote', () => {
-    assertEqual(build('hyprland', '/home/a"b', '0.57.0').line, 'hl.on("hyprland.start", function() hl.exec_cmd("/home/a\\"b/.local/share/wayland-air-raid-map/start") end)');
-    assertEqual(build('hyprland', '/home/a\\b', '0.57.0').line.includes('exec_cmd("/home/a\\\\b/'), true);
+test('lua shell-quotes then escapes; KDL only escapes', () => {
+    const tail = '.local/share/wayland-air-raid-map/start';
+    const lua = home => build('hyprland', home, '0.57.0').line;
+    const wrap = inner => `hl.on("hyprland.start", function() hl.exec_cmd("${inner}") end)`;
+    assertEqual(lua('/home/a b'), wrap(`'/home/a b/${tail}'`));
+    assertEqual(lua('/home/a"b'), wrap(`'/home/a\\"b/${tail}'`));
+    assertEqual(lua('/home/a\\b'), wrap(`'/home/a\\\\b/${tail}'`));
+    assertEqual(lua("/home/a'b"), wrap(`'/home/a'\\\\''b/${tail}'`));
+    assertEqual(lua('/home/ab'), wrap(`/home/ab/${tail}`));
     assertEqual(build('niri', '/home/a"b').line, 'spawn-at-startup "/home/a\\"b/.local/share/wayland-air-raid-map/start"');
     assertEqual(build('niri', '/home/a\\b').line, 'spawn-at-startup "/home/a\\\\b/.local/share/wayland-air-raid-map/start"');
     assertEqual(build('niri', '/home/a b').line, 'spawn-at-startup "/home/a b/.local/share/wayland-air-raid-map/start"');
-    assertEqual(build('hyprland', "/home/a'b", '0.57.0').line.includes("a'b"), true);
+    assertEqual(build('niri', '/home/a$b').needed, true);
+});
+test('parser characters are refused for sway and hyprland.conf', () => {
+    for (const ch of ['$', '#', '`']) {
+        for (const [c, v] of [['sway', null], ['hyprland', '0.54.0']]) {
+            let message = '';
+            try { build(c, `/home/a${ch}b`, v); } catch (e) { message = e.message; }
+            assertEqual(message, `The install path contains a character that the compositor config cannot hold: ${ch}`, `${c} ${ch}`);
+        }
+    }
+});
+test('a user-written double-quoted path is present', () => {
+    const h = '/home/a b';
+    assertEqual(startLine({...base, home: h, cmd: startOf(h), configText: `exec "${startOf(h)}"\n`}).present, true);
+    assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.54.0', home: h, cmd: startOf(h), configText: `exec-once = "${startOf(h)}"\n`}).present, true);
+    assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.57.0', home: h, cmd: startOf(h), configText: `hl.exec_cmd("${startOf(h)}")\n`}).present, true);
 });
 test('a generated line is found as present, in every form', () => {
     for (const home of Object.values(odd)) {
@@ -91,7 +112,7 @@ test('comment markers inside the path are not comments', () => {
     assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.57.0', home: h, cmd: startOf(h), configText: `hl.exec_cmd("${startOf(h)}")`}).present, true);
     const n = '/home/a//b';
     assertEqual(startLine({...base, compositor: 'niri', home: n, cmd: startOf(n), configText: `spawn-at-startup "${startOf(n)}"`}).present, true);
-    const s = '/home/a#b';
+    const s = '/home/a-b';
     assertEqual(startLine({...base, home: s, cmd: startOf(s), configText: `exec '${startOf(s)}'`}).present, true);
 });
 test('a command that only starts with the path does not match', () => {
