@@ -1,0 +1,756 @@
+// SPDX-License-Identifier: MIT
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GdkPixbuf from 'gi://GdkPixbuf';
+import System from 'system';
+import {test, run, assertEqual, assertDeepEqual, assertTrue, assertRejects} from '../lib/assert.js';
+import {removeTree} from '../lib/files.js';
+import {startServer} from '../lib/fixture-server.js';
+import {syntheticCollection, syntheticGeometry, syntheticThreats} from '../lib/fixtures.js';
+import {assertColorNear, pixelReaderFromPath} from '../lib/pixels.js';
+import {project} from '../../core/mapdata.js';
+import {mapTransform, toScreen} from '../../core/render.js';
+import {createSession} from '../../updater/net.js';
+import {readJson} from '../../updater/store.js';
+import {runOnce} from '../../updater/run.js';
+
+Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async');
+
+const now = Date.UTC(2026, 11, 11, 14, 5, 30);
+const MAIN = GLib.Uri.resolve_relative(import.meta.url, '../../updater/main.js', GLib.UriFlags.NONE);
+const ALERTS = {oblasts: [{key: 'test'}], raions: []};
+const THREATS = {threats: syntheticThreats()};
+const GEOJSON = JSON.stringify(syntheticCollection());
+const FHD = {name: 'A', width: 1920, height: 1080, scale: 1};
+
+const routes = () => ({
+    '/oblasts.geojson': {body: GEOJSON, etag: '"o1"'},
+    '/raions.geojson': {body: GEOJSON, etag: '"r1"'},
+    '/api/v1/alerts': {body: JSON.stringify(ALERTS)},
+    '/api/v1/threats': {body: JSON.stringify(THREATS)},
+});
+
+// A compositor whose monitor list comes from ctx.monitors (JSON through the runner).
+// ctx.monitorError makes the list command fail.
+function fakeCompositor(socket) {
+    return {
+        name: 'sway',
+        command: ['fake-outputs'],
+        parse: text => JSON.parse(text),
+        socketPath: () => socket,
+    };
+}
+
+function fakeRunner(ctx) {
+    return {
+        calls: [],
+        async run(argv) {
+            this.calls.push(argv);
+            if (argv[0] !== 'fake-outputs') throw new Error(`fake runner: no answer for ${argv.join(' ')}`);
+            if (ctx.monitorError) return {status: 1, stdout: '', stderr: ctx.monitorError};
+            return {status: 0, stdout: JSON.stringify(ctx.monitors), stderr: ''};
+        },
+    };
+}
+
+// A backend that records each show call. map is what the wallpaper program shows.
+// shownError and showError make shown() and show() fail.
+function fakeBackend(fileNames = 'stable', name = fileNames === 'stable' ? 'awww' : 'hyprpaper') {
+    const backend = {
+        name,
+        fileNames,
+        labelMode: 'updated',
+        map: new Map(),
+        shows: [],
+        shownError: null,
+        showError: null,
+        async shown() {
+            if (backend.shownError) throw new Error(backend.shownError);
+            return new Map(backend.map);
+        },
+        async show(runner, map) {
+            backend.shows.push(new Map(map));
+            if (backend.showError) throw new Error(backend.showError);
+            for (const [output, path] of map) backend.map.set(output, path);
+        },
+        async save() {
+            return {};
+        },
+        async restore() {},
+    };
+    return backend;
+}
+
+// Runs fn with a fixture server, a new temporary folder, a fake compositor and a fake
+// backend. once(options) is one run; options replace any of the runOnce values.
+async function withRun(fn, {serverRoutes = routes(), fileNames = 'stable'} = {}) {
+    const server = startServer(serverRoutes);
+    const dir = GLib.dir_make_tmp('air-raid-run-XXXXXX');
+    const runtimeDir = `${dir}/run/wayland-air-raid-map`;
+    const paths = {runtimeDir, cacheDir: `${dir}/cache/wayland-air-raid-map`, statePath: `${runtimeDir}/state.json`};
+    const socket = `${dir}/compositor.sock`;
+    GLib.file_set_contents(socket, '');
+    const ctx = {monitors: [FHD], monitorError: null};
+    const runner = fakeRunner(ctx);
+    const compositor = fakeCompositor(socket);
+    const backend = fakeBackend(fileNames);
+    const session = createSession({timeout: 5});
+    const once = (options = {}) => runOnce({
+        session, env: {}, runner, compositor, backend, paths, now, base: server.base,
+        labelMode: 'updated', ...options,
+    });
+    try {
+        await fn({server, dir, paths, ctx, runner, compositor, backend, socket, once});
+    } finally {
+        server.stop();
+        removeTree(dir);
+    }
+}
+
+function pictureSize(path) {
+    const [format, width, height] = GdkPixbuf.Pixbuf.get_file_info(path);
+    assertTrue(format !== null, `${path} is not a picture`);
+    return [width, height];
+}
+
+const exists = path => GLib.file_test(path, GLib.FileTest.EXISTS);
+
+// A point inside the synthetic square, away from the threat symbols, at 1920x1080.
+const INSIDE = toScreen(mapTransform(syntheticGeometry().oblasts.bounds, 1920, 1080), project([24, 45]))
+    .map(Math.round);
+
+const near = (pixel, hex, tolerance) => {
+    try {
+        assertColorNear(pixel, hex, tolerance);
+        return true;
+    } catch (e) {
+        return false;
+    }
+};
+
+// The centered loading message ("Завантаження мапи…") is drawn in #f2c879.
+function hasLoadingMessage(read) {
+    for (let y = 520; y < 560; ++y)
+        for (let x = 760; x < 1160; ++x)
+            if (near(read(x, y), '#f2c879', 20)) return true;
+    return false;
+}
+
+// The folder does not exist before the first file: a run that fails before it writes leaves none.
+const runtimeFiles = paths => {
+    const names = [];
+    if (!GLib.file_test(paths.runtimeDir, GLib.FileTest.IS_DIR)) return names;
+    const e = Gio.File.new_for_path(paths.runtimeDir).enumerate_children('standard::name', 0, null);
+    for (let i = e.next_file(null); i; i = e.next_file(null)) names.push(i.get_name());
+    return names.sort();
+};
+const pictureFiles = paths => runtimeFiles(paths).filter(n => n.startsWith('picture'));
+
+const entries = map => [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+
+test('first run draws and shows the picture', () => withRun(async ({paths, backend, once}) => {
+    const result = await once();
+    const picture = `${paths.runtimeDir}/picture-1920x1080@1.png`;
+    assertEqual(result.sessionEnded, false);
+    assertEqual(result.drew, true);
+    assertDeepEqual(entries(result.shown), [['A', picture]]);
+    assertEqual(backend.shows.length, 1);
+    assertDeepEqual(entries(backend.shows[0]), [['A', picture]]);
+    assertDeepEqual(pictureSize(picture), [1920, 1080]);
+    assertColorNear(pixelReaderFromPath(picture)(...INSIDE), '#cf4655');
+    assertDeepEqual(result.warnings, []);
+    const state = readJson(paths.statePath, null);
+    assertEqual(state.version, 1);
+    assertDeepEqual(state.alerts.payload, ALERTS);
+    assertEqual(state.alerts.lastSuccess, now);
+    assertDeepEqual(state.threats.payload, THREATS);
+    assertDeepEqual(state.monitors, [FHD]);
+    assertDeepEqual(state.pictures, {'1920x1080@1': picture});
+    assertDeepEqual(state.wanted, {A: picture});
+    assertTrue(typeof state.renderKey === 'string' && state.renderKey.length > 0, 'no render key');
+}));
+
+// The first run makes the runtime folder. Only the user can list it.
+const modeOf = path => (Gio.File.new_for_path(path).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null)
+    .get_attribute_uint32('unix::mode') & 0o777).toString(8);
+
+test('the runtime folder has mode 0700', () => withRun(async ({paths, once}) => {
+    await once();
+    assertEqual(modeOf(paths.runtimeDir), '700');
+}));
+
+test('a runtime folder with mode 0755 has mode 0700 after a run', () => withRun(async ({paths, once}) => {
+    GLib.mkdir_with_parents(paths.runtimeDir, 0o755);
+    GLib.chmod(paths.runtimeDir, 0o755);
+    await once();
+    assertEqual(modeOf(paths.runtimeDir), '700');
+}));
+
+test('same minute same data does not draw or show', () => withRun(async ({backend, once}) => {
+    const first = await once();
+    const second = await once({now: now + 20000});
+    assertEqual(second.drew, false);
+    assertDeepEqual(entries(second.shown), entries(first.shown));
+    assertEqual(backend.shows.length, 1, 'a second show call');
+}));
+
+test('stable names: same file name each draw', () => withRun(async ({paths, backend, once}) => {
+    const first = await once();
+    const second = await once({now: now + 60000});
+    assertEqual(second.drew, true);
+    assertDeepEqual(entries(second.shown), entries(first.shown));
+    // awww must read the file again, so a draw shows it again under the same name.
+    assertEqual(backend.shows.length, 2);
+    assertDeepEqual(entries(backend.shows[1]), entries(first.shown));
+    assertDeepEqual(pictureFiles(paths), ['picture-1920x1080@1.png']);
+}));
+
+test('unique names: new file each draw, old deleted after show', () => withRun(async ({paths, backend, once}) => {
+    const first = await once();
+    const a = first.shown.get('A');
+    assertEqual(a, `${paths.runtimeDir}/picture-1920x1080@1-${now}.png`);
+    // The old file must stay until the wallpaper program shows the new one.
+    let filesAtShow = null;
+    const show = backend.show;
+    backend.show = async (runner, map) => {
+        filesAtShow = pictureFiles(paths);
+        await show(runner, map);
+    };
+    const second = await once({now: now + 60000});
+    const b = second.shown.get('A');
+    assertEqual(second.drew, true);
+    assertEqual(b, `${paths.runtimeDir}/picture-1920x1080@1-${now + 60000}.png`);
+    assertDeepEqual(filesAtShow, [GLib.path_get_basename(a), GLib.path_get_basename(b)].sort());
+    assertDeepEqual(pictureFiles(paths), [GLib.path_get_basename(b)]);
+    assertDeepEqual(readJson(paths.statePath, null).wanted, {A: b});
+}, {fileNames: 'unique'}));
+
+test('unique names: a name that exists gets a number', () => withRun(async ({paths, server, once}) => {
+    await once();
+    server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
+    const second = await once();
+    assertEqual(second.drew, true);
+    assertEqual(second.shown.get('A'), `${paths.runtimeDir}/picture-1920x1080@1-${now}-1.png`);
+    assertDeepEqual(pictureFiles(paths), [`picture-1920x1080@1-${now}-1.png`]);
+}, {fileNames: 'unique'}));
+
+// After an update, the new drawing code draws once, also in label mode unchanged.
+test('a new program version draws once with unchanged data', () => withRun(async ({once}) => {
+    const runAt = (n, version) => once({labelMode: 'unchanged', now: now + n * 60000, version});
+    assertEqual((await runAt(0, '0.0.1')).drew, true);
+    assertEqual((await runAt(1, '0.0.1')).drew, false, 'the same version draws again');
+    assertEqual((await runAt(2, '0.0.2')).drew, true, 'the new version does not draw');
+    assertEqual((await runAt(3, '0.0.2')).drew, false, 'the new version draws again');
+}));
+
+test('another wallpaper program draws again', () => withRun(async ({paths, backend, once}) => {
+    await once();
+    const other = fakeBackend('unique');
+    other.map = new Map(backend.map);
+    const second = await once({backend: other, now: now + 20000});
+    assertEqual(second.drew, true);
+    assertEqual(second.shown.get('A'), `${paths.runtimeDir}/picture-1920x1080@1-${now + 20000}.png`);
+    assertDeepEqual(pictureFiles(paths), [`picture-1920x1080@1-${now + 20000}.png`]);
+}));
+
+test('a missing picture is drawn again', () => withRun(async ({backend, once}) => {
+    const first = await once();
+    GLib.unlink(first.shown.get('A'));
+    const second = await once({now: now + 20000});
+    assertEqual(second.drew, true);
+    assertDeepEqual(pictureSize(second.shown.get('A')), [1920, 1080]);
+    assertEqual(backend.shows.length, 2);
+}));
+
+test('missing socket ends the session', () => withRun(async ({server, paths, backend, runner, once}) => {
+    const compositor = fakeCompositor('/nonexistent/compositor.sock');
+    const result = await once({compositor});
+    assertDeepEqual(result, {sessionEnded: true, drew: false, shown: new Map(), warnings: []});
+    assertEqual(server.hits.size, 0, 'a request after the session ended');
+    assertEqual(runner.calls.length, 0, 'a command after the session ended');
+    assertEqual(backend.shows.length, 0);
+    assertDeepEqual(runtimeFiles(paths), []);
+}));
+
+test('no socket path ends the session', () => withRun(async ({server, once}) => {
+    const result = await once({compositor: fakeCompositor(null)});
+    assertEqual(result.sessionEnded, true);
+    assertEqual(server.hits.size, 0);
+}));
+
+test('two monitors of one size share one file and one show call per backend rule', () =>
+    withRun(async ({ctx, paths, backend, once}) => {
+        ctx.monitors = [FHD, {...FHD, name: 'B'}];
+        const result = await once();
+        const picture = `${paths.runtimeDir}/picture-1920x1080@1.png`;
+        assertDeepEqual(entries(result.shown), [['A', picture], ['B', picture]]);
+        assertEqual(backend.shows.length, 1);
+        assertDeepEqual(entries(backend.shows[0]), [['A', picture], ['B', picture]]);
+        assertDeepEqual(pictureFiles(paths), ['picture-1920x1080@1.png']);
+    }));
+
+test('monitors of two sizes get two pictures of their own size', () =>
+    withRun(async ({ctx, paths, once}) => {
+        ctx.monitors = [FHD, {name: 'B', width: 1080, height: 1920, scale: 1.5}];
+        const result = await once();
+        assertEqual(result.shown.get('B'), `${paths.runtimeDir}/picture-1080x1920@1.5.png`);
+        assertDeepEqual(pictureSize(result.shown.get('A')), [1920, 1080]);
+        assertDeepEqual(pictureSize(result.shown.get('B')), [1080, 1920]);
+        assertDeepEqual(pictureFiles(paths), ['picture-1080x1920@1.5.png', 'picture-1920x1080@1.png']);
+    }));
+
+test('removed monitor gets no show call', () => withRun(async ({ctx, paths, backend, once}) => {
+    ctx.monitors = [FHD, {name: 'B', width: 2560, height: 1440, scale: 1}];
+    const first = await once();
+    const b = first.shown.get('B');
+    ctx.monitors = [FHD];
+    // Same data: the render key covers all monitors, so a new monitor list draws.
+    const second = await once({now: now + 20000});
+    assertEqual(second.drew, true);
+    assertEqual(backend.shows.length, 2);
+    assertDeepEqual([...backend.shows[1].keys()], ['A']);
+    assertDeepEqual(entries(second.shown), [['A', first.shown.get('A')]]);
+    assertTrue(!exists(b), 'the file of the removed monitor is still there');
+    assertDeepEqual(readJson(paths.statePath, null).wanted, {A: first.shown.get('A')});
+}));
+
+test('removed monitor of a shared size keeps the file of the other monitor', () =>
+    withRun(async ({ctx, backend, once}) => {
+        ctx.monitors = [FHD, {...FHD, name: 'B'}];
+        const first = await once();
+        ctx.monitors = [FHD];
+        // The picture of A does not change, so nothing is drawn or shown.
+        const second = await once({now: now + 20000});
+        assertEqual(second.drew, false);
+        assertEqual(backend.shows.length, 1);
+        assertTrue(exists(first.shown.get('A')), 'the shared file was deleted');
+        assertDeepEqual(entries(second.shown), [['A', first.shown.get('A')]]);
+    }));
+
+test('foreign picture is shown again without a draw', () => withRun(async ({paths, backend, once}) => {
+    const first = await once();
+    backend.map.set('A', '/other.png');
+    const second = await once({now: now + 20000});
+    assertEqual(second.drew, false);
+    assertEqual(backend.shows.length, 2);
+    assertDeepEqual(entries(backend.shows[1]), entries(first.shown));
+    assertTrue(exists(first.shown.get('A')), 'the picture was deleted');
+    assertDeepEqual(readJson(paths.statePath, null).wanted, {A: first.shown.get('A')});
+}));
+
+test('foreign picture with unique names: shown again under the same name', () =>
+    withRun(async ({paths, backend, once}) => {
+        const first = await once();
+        backend.map.set('A', '/other.png');
+        const second = await once({now: now + 20000});
+        assertEqual(second.drew, false);
+        assertDeepEqual(entries(backend.shows[1]), entries(first.shown));
+        assertDeepEqual(pictureFiles(paths), [GLib.path_get_basename(first.shown.get('A'))]);
+    }, {fileNames: 'unique'}));
+
+test('only the outputs that differ get a show call', () => withRun(async ({ctx, backend, once}) => {
+    ctx.monitors = [FHD, {...FHD, name: 'B'}];
+    await once();
+    backend.map.set('B', '/other.png');
+    const second = await once({now: now + 20000});
+    assertEqual(second.drew, false);
+    assertDeepEqual([...backend.shows[1].keys()], ['B']);
+}));
+
+// hyprpaper reports the path with every symbolic link resolved.
+test('a resolved path that names the same file is not shown again', () =>
+    withRun(async ({dir, paths, backend, once}) => {
+        GLib.mkdir_with_parents(`${dir}/run`, 0o700);
+        Gio.File.new_for_path(`${dir}/link`).make_symbolic_link(`${dir}/run`, null);
+        const linked = {...paths, runtimeDir: `${dir}/link/wayland-air-raid-map`,
+            statePath: `${dir}/link/wayland-air-raid-map/state.json`};
+        const first = await once({paths: linked});
+        backend.map.set('A', `${paths.runtimeDir}/${GLib.path_get_basename(first.shown.get('A'))}`);
+        const second = await once({paths: linked, now: now + 20000});
+        assertEqual(second.drew, false);
+        assertEqual(backend.shows.length, 1, 'the same file was shown again');
+        assertTrue(exists(first.shown.get('A')), 'the picture on screen was deleted');
+    }, {fileNames: 'unique'}));
+
+test('a failed query of the wallpaper program shows on every output with a warning', () =>
+    withRun(async ({ctx, backend, once}) => {
+        ctx.monitors = [FHD, {...FHD, name: 'B'}];
+        await once();
+        backend.shownError = 'awww query failed';
+        const second = await once({now: now + 20000});
+        assertEqual(second.drew, false);
+        assertDeepEqual([...backend.shows[1].keys()].sort(), ['A', 'B']);
+        assertDeepEqual(second.warnings, ['wallpaper program: awww query failed; showing the picture on every monitor']);
+    }));
+
+test('unique names: a failed query keeps the old picture until the show call', () =>
+    withRun(async ({server, paths, backend, once}) => {
+        const first = await once();
+        server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
+        backend.shownError = 'hyprctl hyprpaper listactive failed';
+        let filesAtShow = null;
+        const show = backend.show;
+        backend.show = async (runner, map) => {
+            filesAtShow = pictureFiles(paths);
+            await show(runner, map);
+        };
+        const second = await once({now: now + 20000});
+        assertEqual(second.drew, true);
+        assertTrue(filesAtShow.includes(GLib.path_get_basename(first.shown.get('A'))), 'the old picture was deleted before the show call');
+        assertDeepEqual(pictureFiles(paths), [GLib.path_get_basename(second.shown.get('A'))]);
+    }, {fileNames: 'unique'}));
+
+test('backend show failure is a run error and keeps the state', () =>
+    withRun(async ({server, paths, backend, once}) => {
+        await once();
+        const before = readJson(paths.statePath, null);
+        server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
+        backend.showError = 'awww img failed';
+        await assertRejects(once({now: now + 20000}), /^awww img failed$/);
+        assertEqual(readJson(paths.statePath, null).renderKey, before.renderKey);
+        // The next run tries again.
+        backend.showError = null;
+        const third = await once({now: now + 25000});
+        assertEqual(third.drew, true);
+        assertEqual(backend.shows.length, 3);
+        assertTrue(readJson(paths.statePath, null).renderKey !== before.renderKey, 'the state did not move');
+    }));
+
+test('unique names: a failed show keeps the picture on screen', () =>
+    withRun(async ({server, paths, backend, once}) => {
+        const first = await once();
+        server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
+        backend.showError = 'hyprpaper did not show the new picture in 2 s';
+        await assertRejects(once({now: now + 20000}), /did not show/);
+        assertTrue(exists(first.shown.get('A')), 'the picture on screen was deleted');
+        assertTrue(pictureFiles(paths).length <= 2, pictureFiles(paths).join(' '));
+        // Many failed runs do not fill the folder.
+        for (let n = 2; n < 6; n++)
+            await assertRejects(once({now: now + n * 20000}), /did not show/);
+        assertTrue(pictureFiles(paths).length <= 2, pictureFiles(paths).join(' '));
+        assertTrue(exists(first.shown.get('A')), 'the picture on screen was deleted');
+    }, {fileNames: 'unique'}));
+
+test('threat outage draws stale threats and exits normally', () => withRun(async ({server, paths, once}) => {
+    await once();
+    server.setRoute('/api/v1/threats', {status: 503, body: 'down'});
+    const second = await once({now: now + 20000});
+    assertEqual(second.drew, true);
+    assertDeepEqual(second.warnings, ['threats: HTTP 503']);
+    const state = readJson(paths.statePath, null);
+    assertEqual(state.threats.error, 'HTTP 503');
+    assertDeepEqual(state.threats.payload, THREATS, 'the last valid threats are kept');
+    assertEqual(state.threats.lastSuccess, now);
+    assertEqual(state.alerts.error, '');
+    assertEqual(state.alerts.lastSuccess, now + 20000);
+}));
+
+test('invalid alerts keep the last valid alerts', () => withRun(async ({server, paths, once}) => {
+    await once();
+    server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [{key: 'elsewhere'}], raions: []})});
+    const second = await once({now: now + 20000});
+    assertEqual(second.drew, true);
+    const state = readJson(paths.statePath, null);
+    assertEqual(state.alerts.error, 'Alert region missing from map boundaries');
+    assertDeepEqual(state.alerts.payload, ALERTS);
+}));
+
+test('a failed monitor list uses the last monitor list', () => withRun(async ({ctx, once}) => {
+    await once();
+    ctx.monitorError = 'no answer';
+    const second = await once({now: now + 60000});
+    assertEqual(second.drew, true);
+    assertDeepEqual(pictureSize(second.shown.get('A')), [1920, 1080]);
+    assertDeepEqual(second.warnings, ['monitors: fake-outputs failed with status 1: no answer; using the last monitor list']);
+}));
+
+test('no monitor list and none saved throws', () => withRun(async ({ctx, server, paths, backend, once}) => {
+    ctx.monitorError = 'no answer';
+    await assertRejects(once(), /^No monitor list: fake-outputs failed with status 1: no answer$/);
+    assertEqual(server.hits.size, 0, 'no request without a monitor list');
+    assertEqual(backend.shows.length, 0);
+    assertTrue(!exists(paths.statePath), 'no state file');
+}));
+
+test('a monitor change draws a new picture', () => withRun(async ({ctx, paths, once}) => {
+    await once();
+    ctx.monitors = [{...FHD, width: 1080, height: 1920}];
+    const second = await once({now: now + 20000});
+    assertEqual(second.drew, true);
+    assertDeepEqual(pictureSize(second.shown.get('A')), [1080, 1920]);
+    assertDeepEqual(readJson(paths.statePath, null).monitors, ctx.monitors);
+    assertDeepEqual(pictureFiles(paths), ['picture-1080x1920@1.png']);
+}));
+
+test('the env display override sets the monitor list', () => withRun(async ({paths, runner, once}) => {
+    const result = await once({env: {AIR_RAID_MAP_DISPLAY: '1280x720@1'}});
+    assertDeepEqual(entries(result.shown), [['OUT-1', `${paths.runtimeDir}/picture-1280x720@1.png`]]);
+    assertEqual(runner.calls.length, 0);
+}));
+
+// A failed boundary load is never a run error. Without boundaries the picture shows
+// the loading message; the alerts are checked only for their shape.
+for (const [name, route] of [
+    ['a boundary outage', {status: 503, body: 'down'}],
+    ['invalid boundaries', {body: JSON.stringify({type: 'FeatureCollection', features: []})}],
+]) {
+    test(`loading picture after ${name} without a cache`, () => withRun(async ({paths, once}) => {
+        const result = await once();
+        assertEqual(result.drew, true);
+        const read = pixelReaderFromPath(result.shown.get('A'));
+        assertColorNear(read(...INSIDE), '#0e1722');
+        assertTrue(hasLoadingMessage(read), 'no loading message');
+        assertTrue(result.warnings.length === 2 && result.warnings[0].startsWith('boundaries: ') &&
+            result.warnings[1] === 'alerts: Boundaries unavailable',
+        `warnings: ${JSON.stringify(result.warnings)}`);
+        const state = readJson(paths.statePath, null);
+        assertEqual(state.alerts.error, 'Boundaries unavailable');
+        assertEqual(state.alerts.payload, null);
+    }, {serverRoutes: {...routes(), '/oblasts.geojson': route}}));
+}
+
+// A cache folder that is a file makes every write fail, also for root.
+test('a cache that cannot be written still draws the map', () => withRun(async ({dir, paths, once}) => {
+    GLib.mkdir_with_parents(`${dir}/cache`, 0o700);
+    GLib.file_set_contents(paths.cacheDir, 'not a folder');
+    const result = await once();
+    assertEqual(result.drew, true);
+    const read = pixelReaderFromPath(result.shown.get('A'));
+    assertColorNear(read(...INSIDE), '#cf4655');
+    assertTrue(!hasLoadingMessage(read), 'the loading message is drawn');
+    assertTrue(result.warnings.length === 2 && result.warnings.every(w => w.startsWith('boundary cache: ')),
+        `warnings: ${JSON.stringify(result.warnings)}`);
+}));
+
+test('boundaries come back after an outage', () => withRun(async ({server, once}) => {
+    const loading = await once();
+    assertTrue(hasLoadingMessage(pixelReaderFromPath(loading.shown.get('A'))), 'no loading message');
+    server.setRoute('/oblasts.geojson', {body: GEOJSON, etag: '"o1"'});
+    const second = await once({now: now + 20000});
+    assertEqual(second.drew, true);
+    assertColorNear(pixelReaderFromPath(second.shown.get('A'))(...INSIDE), '#cf4655');
+}, {serverRoutes: {...routes(), '/oblasts.geojson': {status: 503, body: 'down'}}}));
+
+test('boundaries and both feeds are requested at the same time', () => withRun(async ({server, once}) => {
+    for (const [path, route] of Object.entries(routes()))
+        server.setRoute(path, {...route, delayMs: 300});
+    const result = await once();
+    assertEqual(server.maxWaiting, 4);
+    assertEqual(result.drew, true);
+}));
+
+test('leftovers of a killed run are removed', () => withRun(async ({paths, once}) => {
+    GLib.mkdir_with_parents(paths.runtimeDir, 0o700);
+    for (const name of ['picture-111.png', 'picture-1920x1080@1.png.tmp', 'picture-333.png', '.goutputstream-ABC'])
+        GLib.file_set_contents(`${paths.runtimeDir}/${name}`, 'x');
+    GLib.file_set_contents(`${paths.runtimeDir}/notes.txt`, 'not ours');
+    await once();
+    assertDeepEqual(runtimeFiles(paths), ['notes.txt', 'picture-1920x1080@1.png', 'state.json']);
+}));
+
+test('a run that does not draw removes leftovers of a killed run', () => withRun(async ({paths, once}) => {
+    const first = await once();
+    for (const name of ['picture-111.png', 'picture-222.png.tmp', '.goutputstream-ABC123'])
+        GLib.file_set_contents(`${paths.runtimeDir}/${name}`, 'x');
+    const second = await once({now: now + 20000});
+    assertEqual(second.drew, false);
+    assertDeepEqual(runtimeFiles(paths), [GLib.path_get_basename(first.shown.get('A')), 'state.json']);
+}));
+
+test('a file that the sweep cannot delete is one warning, not an error', () => withRun(async ({paths, once}) => {
+    // unlink(2) fails on a folder.
+    GLib.mkdir_with_parents(`${paths.runtimeDir}/picture-444.png`, 0o700);
+    const result = await once();
+    assertTrue(result.drew, 'the run did not draw');
+    const warnings = result.warnings.filter(w => w.startsWith('old file:'));
+    assertEqual(warnings.length, 1, result.warnings.join(' | '));
+    assertTrue(warnings[0].includes('picture-444.png'), warnings[0]);
+}));
+
+test('a picture path outside the runtime folder in the state file is not used', () =>
+    withRun(async ({dir, paths, backend, once}) => {
+        await once();
+        const outside = `${dir}/picture-1920x1080@1.png`;
+        GLib.file_set_contents(outside, 'not ours');
+        const state = readJson(paths.statePath, null);
+        GLib.file_set_contents(paths.statePath, JSON.stringify({...state,
+            pictures: {'1920x1080@1': outside}, wanted: {A: outside}}));
+        backend.map.set('A', outside);
+        const second = await once({now: now + 20000});
+        assertEqual(second.drew, true);
+        assertEqual(second.shown.get('A'), `${paths.runtimeDir}/picture-1920x1080@1.png`);
+        assertTrue(exists(outside), 'a file outside the folder was deleted');
+    }));
+
+test('a stray picture on screen is kept until the show call replaces it', () =>
+    withRun(async ({ctx, paths, backend, once}) => {
+        ctx.monitors = [FHD, {...FHD, name: 'B'}];
+        await once();
+        const stray = `${paths.runtimeDir}/picture-999.png`;
+        GLib.file_set_contents(stray, 'x');
+        backend.map.set('B', stray);
+        // B shows the stray file: the show call changes it, and then it goes.
+        const second = await once({now: now + 20000});
+        assertDeepEqual([...backend.shows[1].keys()], ['B']);
+        assertTrue(!exists(stray), 'the file that no output shows is still there');
+        assertEqual(second.drew, false);
+    }));
+
+// A damaged state file, or a state file of another version, gives the start state:
+// the run is a first run. damage(state) gives the text of the state file.
+const DAMAGES = [
+    ['a state file that is not JSON', () => '{"version": 1, "alerts": {"payload"'],
+    ['a state file with values of the wrong type', () => JSON.stringify({version: 1,
+        alerts: 'x', threats: [1], monitors: 'x', renderKey: 7, pictures: [], wanted: 3})],
+    ['a state file with bad monitors', state => JSON.stringify({...state,
+        monitors: [{name: 'A', width: -1, height: 1080, scale: 1}], pictures: {'1920x1080@1': 7}})],
+    ['a state file of another version', state => JSON.stringify({...state, version: 2})],
+];
+
+for (const [name, damage] of DAMAGES) {
+    test(`${name} gives a first run`, () => withRun(async ({paths, once}) => {
+        await once();
+        GLib.file_set_contents(paths.statePath, damage(readJson(paths.statePath, null)));
+        // With the saved state, the same data in the same minute is not drawn again.
+        const second = await once({now: now + 20000});
+        assertEqual(second.drew, true);
+        assertDeepEqual(second.warnings, []);
+        assertColorNear(pixelReaderFromPath(second.shown.get('A'))(...INSIDE), '#cf4655');
+        const state = readJson(paths.statePath, null);
+        assertEqual(state.version, 1);
+        assertEqual(state.alerts.lastSuccess, now + 20000);
+        assertDeepEqual(state.wanted, {A: second.shown.get('A')});
+    }));
+}
+
+test('damaged saved monitors are no monitor list', () => withRun(async ({ctx, paths, once}) => {
+    await once();
+    const state = readJson(paths.statePath, null);
+    GLib.file_set_contents(paths.statePath, JSON.stringify({...state, monitors: [{name: 'A', width: 0, height: 1, scale: 1}]}));
+    ctx.monitorError = 'no answer';
+    await assertRejects(once({now: now + 20000}), /^No monitor list: /);
+}));
+
+// Runs argv in a new process; env sets its variables (null removes one).
+async function spawn(argv, env) {
+    // GJS 1.80 can refuse the callbacks of the fixture server and of the process while
+    // a garbage collection is in progress. A full collection here makes that less likely.
+    System.gc();
+    const launcher = new Gio.SubprocessLauncher({
+        flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
+    });
+    for (const [name, value] of Object.entries(env)) {
+        if (value === null) launcher.unsetenv(name);
+        else launcher.setenv(name, value, true);
+    }
+    const process = launcher.spawnv(argv);
+    const [stdout, stderr] = await process.communicate_utf8_async(null, null);
+    return {status: process.get_exit_status(), stdout, stderr};
+}
+
+const GJS = GLib.find_program_in_path('gjs');
+const runMain = env => spawn([GJS, '-m', GLib.filename_from_uri(MAIN)[0]], env);
+
+function writeScript(path, text) {
+    GLib.file_set_contents(path, text);
+    GLib.chmod(path, 0o755);
+}
+
+// The variables of main.js for a run in dir. A folder bin with fake systemctl and
+// awww comes first in PATH; each call appends its arguments to dir/calls.
+function mainEnv(dir, server) {
+    GLib.mkdir_with_parents(`${dir}/bin`, 0o755);
+    writeScript(`${dir}/bin/systemctl`, `#!/bin/sh\necho "systemctl $*" >> '${dir}/calls'\nexit \${FAKE_SYSTEMCTL_STATUS:-0}\n`);
+    writeScript(`${dir}/bin/awww`, `#!/bin/sh
+echo "awww $*" >> '${dir}/calls'
+case "$1" in
+query) if [ -f '${dir}/shown.json' ]; then cat '${dir}/shown.json'; else echo '{}'; fi ;;
+esac
+exit 0
+`);
+    GLib.file_set_contents(`${dir}/sway.sock`, '');
+    return {
+        PATH: `${dir}/bin:${GLib.getenv('PATH')}`,
+        XDG_RUNTIME_DIR: `${dir}/run`, XDG_CACHE_HOME: `${dir}/cache`, XDG_STATE_HOME: `${dir}/state`,
+        XDG_DATA_HOME: `${dir}/data`, AIR_RAID_MAP_DISPLAY: '1280x720@1',
+        AIR_RAID_MAP_API_BASE: server ? server.base : 'http://127.0.0.1:9', AIR_RAID_MAP_LABEL_MODE: null,
+        HYPRLAND_INSTANCE_SIGNATURE: null, SWAYSOCK: `${dir}/sway.sock`, NIRI_SOCKET: null,
+    };
+}
+
+const calls = dir => {
+    try {
+        return new TextDecoder().decode(GLib.file_get_contents(`${dir}/calls`)[1]).trim().split('\n');
+    } catch (e) {
+        return [];
+    }
+};
+
+// A process named awww-daemon, so that main.js finds awww. A shell script gets the
+// name of its file as its process name.
+async function withDaemon(dir, fn) {
+    writeScript(`${dir}/bin/awww-daemon`, '#!/bin/sh\nwhile :; do sleep 1; done\n');
+    const daemon = Gio.Subprocess.new([`${dir}/bin/awww-daemon`], Gio.SubprocessFlags.NONE);
+    try {
+        await fn();
+    } finally {
+        daemon.send_signal(15);
+        daemon.wait(null);
+    }
+}
+
+test('main runs once with awww and exits 0', () => withRun(async ({server, dir}) => {
+    const env = mainEnv(dir, server);
+    await withDaemon(dir, async () => {
+        const result = await runMain(env);
+        assertDeepEqual(result, {status: 0, stdout: '', stderr: ''});
+    });
+    const state = readJson(`${dir}/run/wayland-air-raid-map/state.json`, null);
+    const picture = `${dir}/run/wayland-air-raid-map/picture-1280x720@1.png`;
+    assertDeepEqual(state.wanted, {'OUT-1': picture});
+    assertDeepEqual(pictureSize(picture), [1280, 720]);
+    assertDeepEqual(calls(dir).filter(line => line.startsWith('awww img')),
+        [`awww img -o OUT-1 --resize crop --transition-type none ${picture}`]);
+    assertEqual(server.hits.get('/api/v1/alerts'), 1);
+}));
+
+test('main warns about a bad label mode and still runs', () => withRun(async ({server, dir}) => {
+    const env = {...mainEnv(dir, server), AIR_RAID_MAP_LABEL_MODE: 'sometimes'};
+    await withDaemon(dir, async () => {
+        const result = await runMain(env);
+        assertDeepEqual(result, {status: 0, stdout: '', stderr:
+            'wayland-air-raid-map: warning: AIR_RAID_MAP_LABEL_MODE=sometimes is not updated or unchanged; using updated\n'});
+    });
+}));
+
+test('main stops the timer when the session ended', () => withRun(async ({dir}) => {
+    const env = {...mainEnv(dir, null), SWAYSOCK: `${dir}/gone.sock`};
+    const result = await runMain(env);
+    assertDeepEqual(result, {status: 0, stdout: 'wayland-air-raid-map: the session ended; stopping the timer\n', stderr: ''});
+    assertDeepEqual(calls(dir), ['systemctl --user stop --no-block wayland-air-raid-map.timer']);
+}));
+
+test('main exits 0 with a warning when the timer does not stop', () => withRun(async ({dir}) => {
+    const env = {...mainEnv(dir, null), SWAYSOCK: `${dir}/gone.sock`, FAKE_SYSTEMCTL_STATUS: '1'};
+    const result = await runMain(env);
+    assertEqual(result.status, 0);
+    assertEqual(result.stdout, 'wayland-air-raid-map: the session ended; stopping the timer\n');
+    assertTrue(/^wayland-air-raid-map: warning: cannot stop the timer: [^\n]*\n$/.test(result.stderr), result.stderr);
+}));
+
+test('main exits 1 with one line without a compositor', () => withRun(async ({dir}) => {
+    const env = {...mainEnv(dir, null), SWAYSOCK: null};
+    const result = await runMain(env);
+    assertDeepEqual(result, {status: 1, stdout: '', stderr:
+        'wayland-air-raid-map: No supported compositor: HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK and NIRI_SOCKET are not set.\n'});
+}));
+
+test('main exits 1 with one line when XDG_RUNTIME_DIR is missing', () => withRun(async ({dir}) => {
+    const env = {...mainEnv(dir, null), XDG_RUNTIME_DIR: null};
+    await withDaemon(dir, async () => {
+        const result = await runMain(env);
+        assertDeepEqual(result, {status: 1, stdout: '', stderr: 'wayland-air-raid-map: XDG_RUNTIME_DIR is not set\n'});
+    });
+}));
+
+run();

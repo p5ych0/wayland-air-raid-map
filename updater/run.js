@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: MIT
+// One run of the updater (spec 5.4): one picture for each monitor size, given to the
+// wallpaper program (spec 5.5, 5.6).
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import {renderPicture} from '../core/render.js';
+import {acceptAlerts, acceptThreats, buildView, emptyFeed, failFeed, renderKey} from '../core/view.js';
+import {readMonitors} from '../compositors/index.js';
+import {getJson} from './net.js';
+import {canonicalPath} from './paths.js';
+import {pictureGroups} from './pictures.js';
+import {loadGeometry, readJson, writeJsonAtomic} from './store.js';
+import {VERSION} from './version.js';
+import {writePicture} from './writer.js';
+
+const STATE_VERSION = 1;
+
+const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const isFeed = feed => isObject(feed) && 'payload' in feed &&
+    typeof feed.lastSuccess === 'number' && typeof feed.lastChange === 'number' &&
+    typeof feed.digest === 'string' && typeof feed.error === 'string';
+
+const isMonitor = m => isObject(m) && typeof m.name === 'string' && m.name !== '' &&
+    Number.isInteger(m.width) && m.width > 0 && Number.isInteger(m.height) && m.height > 0 &&
+    typeof m.scale === 'number' && Number.isFinite(m.scale) && m.scale > 0;
+
+// The state of the last run. A missing or damaged file, or a file of another
+// version, gives the start state. A damaged field gives the start value of that field.
+function readState(path) {
+    const saved = readJson(path, null);
+    const state = isObject(saved) && saved.version === STATE_VERSION ? saved : {};
+    return {
+        alerts: isFeed(state.alerts) ? state.alerts : emptyFeed(),
+        threats: isFeed(state.threats) ? state.threats : emptyFeed(),
+        monitors: Array.isArray(state.monitors) && state.monitors.length > 0 && state.monitors.every(isMonitor)
+            ? state.monitors : null,
+        renderKey: typeof state.renderKey === 'string' ? state.renderKey : '',
+        pictures: isObject(state.pictures) ? state.pictures : {},
+    };
+}
+
+// The session ended when the compositor socket is gone (spec 5.4, step 0). A
+// compositor without a socket path in env has no session either.
+export function sessionEnded(compositor, env) {
+    const socket = compositor.socketPath(env);
+    return !socket || !GLib.file_test(socket, GLib.FileTest.EXISTS);
+}
+
+// The monitors now, and their picture groups. If the compositor gives no list, the
+// last list. If no list was ever read, the run fails and does not guess a size (spec 5.5).
+async function readGroups(compositor, runner, env, saved, warnings) {
+    let error;
+    try {
+        const monitors = await readMonitors(compositor, runner, env);
+        return {monitors, groups: pictureGroups(monitors)};
+    } catch (e) {
+        error = e;
+    }
+    if (saved) {
+        try {
+            const groups = pictureGroups(saved);
+            warnings.push(`monitors: ${messageOf(error)}; using the last monitor list`);
+            return {monitors: saved, groups};
+        } catch (e) {
+            // A damaged saved list is no list.
+        }
+    }
+    throw new Error(`No monitor list: ${messageOf(error)}`);
+}
+
+// The file names of a group (key: WxH@S). stable: one name, rewritten with a rename.
+// unique: a new name for each draw, so the wallpaper program cannot show an old copy
+// of a name.
+const stableName = key => `picture-${key}.png`;
+const isUniqueName = (key, name) => name.startsWith(`picture-${key}-`) && name.endsWith('.png') &&
+    /^\d+(?:-\d+)?$/.test(name.slice(`picture-${key}-`.length, -'.png'.length));
+
+// The picture of the last run for group, if it is a file of ours that exists; else ''.
+function previousPicture(dir, fileNames, group, pictures) {
+    const path = pictures[group.key];
+    if (typeof path !== 'string' || GLib.path_get_dirname(path) !== dir) return '';
+    const name = GLib.path_get_basename(path);
+    const ours = fileNames === 'stable' ? name === stableName(group.key) : isUniqueName(group.key, name);
+    return ours && GLib.file_test(path, GLib.FileTest.IS_REGULAR) ? path : '';
+}
+
+// A new name for a group: picture-<key>-<now>.png, or picture-<key>-<now>-<n>.png if
+// that file exists.
+function uniqueName(dir, key, now) {
+    for (let n = 0; ; n++) {
+        const name = n === 0 ? `picture-${key}-${now}.png` : `picture-${key}-${now}-${n}.png`;
+        if (!GLib.file_test(GLib.build_filenamev([dir, name]), GLib.FileTest.EXISTS | GLib.FileTest.IS_SYMLINK))
+            return name;
+    }
+}
+
+// The canonical form of path, or '' if it cannot be resolved (a link loop). The
+// wallpaper program can report a path with the symbolic links resolved.
+function canonical(path) {
+    try {
+        return canonicalPath(path);
+    } catch (e) {
+        return '';
+    }
+}
+
+// Deletes every picture*.png, *.tmp and .goutputstream-* in dir that is not a file in
+// keep. A leftover comes from a run that failed or was killed. The .goutputstream-*
+// files are the temporary files of the state write (GIO replace_contents). Only dir
+// is touched. A file that cannot be deleted is one warning in warnings (once, also
+// after two sweeps), not an error.
+function sweepRuntimeDir(dir, keep, warnings) {
+    const keepCanonical = new Set([...keep].filter(path => path !== '').map(canonical));
+    const canonicalDir = canonical(dir);
+    let names;
+    try {
+        names = Gio.File.new_for_path(dir).enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+    } catch (e) {
+        return;
+    }
+    try {
+        for (let info = names.next_file(null); info !== null; info = names.next_file(null)) {
+            const name = info.get_name();
+            const path = GLib.build_filenamev([dir, name]);
+            const ours = (name.startsWith('picture') && name.endsWith('.png')) || name.endsWith('.tmp') ||
+                name.startsWith('.goutputstream-');
+            if (!ours || keepCanonical.has(`${canonicalDir}/${name}`)) continue;
+            if (GLib.unlink(path) !== 0 && GLib.file_test(path, GLib.FileTest.EXISTS | GLib.FileTest.IS_SYMLINK)) {
+                // Two sweeps of one run can both fail on one file.
+                const warning = `old file: cannot delete ${path}`;
+                if (!warnings.includes(warning)) warnings.push(warning);
+            }
+        }
+    } finally {
+        names.close(null);
+    }
+}
+
+// A failed request or an invalid response keeps the last valid data and makes it
+// stale. It is never a run error (spec 5.4, step 4).
+function applyResponse(feed, settled, accept) {
+    if (settled.status === 'rejected') return failFeed(feed, messageOf(settled.reason));
+    // The feed requests send no If-None-Match, so a 304 is not a valid answer.
+    if (settled.value.status !== 200) return failFeed(feed, `Unexpected HTTP ${settled.value.status}`);
+    return accept(settled.value.json);
+}
+
+// Returns {sessionEnded, drew, shown, warnings}. shown maps each current output to the
+// picture that the wallpaper program shows after the run. warnings has one line for
+// each failed request and for each fallback; the data in the picture is then stale,
+// but the run did its work. Rejects only on a run error: no monitor list now and none
+// in the state file, or an error while drawing, writing or showing a picture. After a
+// run error the state file does not change, so the next run tries again.
+// version is the program version in the render key (core/view.js renderKey).
+export async function runOnce({session, env, runner, compositor, backend, paths, now, base,
+    labelMode = backend.labelMode, version = VERSION}) {
+    // Step 0: no request and no command after the session ended.
+    if (sessionEnded(compositor, env))
+        return {sessionEnded: true, drew: false, shown: new Map(), warnings: []};
+    const warnings = [];
+    const state = readState(paths.statePath);
+    // Before the requests: a run that cannot draw does not poll the server.
+    const {monitors, groups} = await readGroups(compositor, runner, env, state.monitors, warnings);
+
+    // All requests start at the same time, so the slowest request sets the network
+    // time: one 15-second deadline, not two in a row (TimeoutStartSec=25s, spec 5.7).
+    const [boundaries, alertsResponse, threatsResponse] = await Promise.allSettled([
+        loadGeometry(session, base, paths.cacheDir, now),
+        getJson(session, `${base}/api/v1/alerts`),
+        getJson(session, `${base}/api/v1/threats`),
+    ]);
+    // Without boundaries the picture shows the loading message, and the alerts are
+    // checked only for their shape. This is not a run error.
+    const loaded = boundaries.status === 'fulfilled';
+    const geometry = loaded ? boundaries.value.geometry : null;
+    const geometryVersion = loaded ? boundaries.value.version : null;
+    if (!loaded) warnings.push(`boundaries: ${messageOf(boundaries.reason)}`);
+    else for (const warning of boundaries.value.warnings) warnings.push(`boundary cache: ${warning}`);
+    const alerts = applyResponse(state.alerts, alertsResponse,
+        payload => acceptAlerts(state.alerts, payload, geometry, now));
+    const threats = applyResponse(state.threats, threatsResponse,
+        payload => acceptThreats(state.threats, payload, now));
+    if (alerts.error) warnings.push(`alerts: ${alerts.error}`);
+    if (threats.error) warnings.push(`threats: ${threats.error}`);
+
+    const view = buildView(alerts, threats, geometry, now, labelMode);
+    // The backend name is in the key: another wallpaper program uses other file names.
+    const key = renderKey(view, groups.map(g => g.layout), geometryVersion, `${version}+${backend.name}`);
+    const dir = Gio.File.new_for_path(paths.runtimeDir).get_path();
+    const previous = new Map(groups.map(g => [g.key, previousPicture(dir, backend.fileNames, g, state.pictures)]));
+    const drew = key !== state.renderKey || [...previous.values()].includes('');
+
+    // What the wallpaper program shows on the current outputs now. A failed query
+    // counts as "nothing shown": every output gets the picture again.
+    const outputs = monitors.map(m => m.name);
+    let onScreen = new Map();
+    let queried = true;
+    try {
+        const all = await backend.shown(runner);
+        onScreen = new Map(outputs.filter(o => all.has(o)).map(o => [o, all.get(o)]));
+    } catch (e) {
+        queried = false;
+        warnings.push(`wallpaper program: ${messageOf(e)}; showing the picture on every monitor`);
+    }
+
+    // The new file names come before the sweep, so that a new name is never the name of
+    // a file that the sweep deletes.
+    const pictures = {};
+    for (const group of groups) {
+        if (!drew) pictures[group.key] = previous.get(group.key);
+        else if (backend.fileNames === 'stable') pictures[group.key] = GLib.build_filenamev([dir, stableName(group.key)]);
+        else pictures[group.key] = GLib.build_filenamev([dir, uniqueName(dir, group.key, now)]);
+    }
+    const wanted = new Map();
+    for (const group of groups)
+        for (const output of group.outputs) wanted.set(output, pictures[group.key]);
+
+    // Earlier runs that were killed or failed can have left files: delete them before
+    // this run makes new ones, so the folder holds two files for each group or fewer.
+    // The files on screen stay. The saved pictures stay unless this run replaces them
+    // and the query says that no current output shows them.
+    const kept = [...onScreen.values(), ...(drew && queried ? [] : previous.values())];
+    sweepRuntimeDir(dir, new Set(kept), warnings);
+    let finished = false;
+    try {
+        if (drew) {
+            for (const group of groups) {
+                // stable: write a temporary file and rename it, so the wallpaper program never
+                // reads a half-written file. unique: no output shows the new name yet.
+                writePicture(renderPicture(group.layout, geometry, view), dir,
+                    backend.fileNames === 'stable' ? 'rename' : 'in-place',
+                    GLib.path_get_basename(pictures[group.key]));
+            }
+        }
+
+        // After a draw every output gets the picture: awww must read a stable file again.
+        // Otherwise only the outputs that show another file.
+        const toShow = new Map();
+        for (const [output, path] of wanted) {
+            const current = onScreen.get(output);
+            if (drew || current === undefined || canonical(current) !== canonical(path)) toShow.set(output, path);
+        }
+        if (toShow.size > 0) await backend.show(runner, toShow);
+        // Every current output now shows its wanted picture (the same file for the outputs
+        // that got no show call).
+        // The picture is good even if the state cannot be saved; the next run then draws again.
+        try {
+            writeJsonAtomic(paths.statePath, {
+                version: STATE_VERSION, alerts, threats, monitors, renderKey: key,
+                pictures, wanted: Object.fromEntries(wanted),
+            });
+        } catch (e) {
+            warnings.push(`state file: ${messageOf(e)}`);
+        }
+        // No current output shows an old picture now: delete it.
+        sweepRuntimeDir(dir, new Set(wanted.values()), warnings);
+        finished = true;
+        return {sessionEnded: false, drew, shown: wanted, warnings};
+    } finally {
+        // After a run error, keep every file that an output can show: the saved
+        // pictures, the files on screen and the new pictures. Delete only leftovers.
+        if (!finished)
+            sweepRuntimeDir(dir, new Set([...kept, ...previous.values(), ...wanted.values()]), warnings);
+    }
+}
