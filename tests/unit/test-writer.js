@@ -168,8 +168,8 @@ const modeOf = path => Gio.File.new_for_path(path).query_info('unix::mode', Gio.
 test('a new picture folder has mode 0700', () => {
     const dir = GLib.dir_make_tmp('air-raid-writer-XXXXXX');
     try {
-        writePicture(solid(1, 2, 3), `${dir}/run/gnome-air-raid-map`, 'rename');
-        assertEqual(modeOf(`${dir}/run/gnome-air-raid-map`).toString(8), '700');
+        writePicture(solid(1, 2, 3), `${dir}/run/wayland-air-raid-map`, 'rename');
+        assertEqual(modeOf(`${dir}/run/wayland-air-raid-map`).toString(8), '700');
     } finally {
         removeTree(dir);
     }
@@ -194,7 +194,7 @@ test('a failed rename says why', () => {
             `Cannot rename ${dir}/none to ${dir}/b: the source is missing`);
         assertEqual(renameError(a, `${dir}/no/b`), `Cannot rename ${a} to ${dir}/no/b: the target folder is missing`);
         GLib.mkdir_with_parents(`${dir}/ro`, 0o500);
-        // root can write in a read-only folder (the GNOME images run the tests as root).
+        // root can write in a read-only folder (test containers can run the tests as root).
         if (GLib.access(`${dir}/ro`, 2) === 0)
             print('# skip: root can write in a read-only folder');
         else

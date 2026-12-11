@@ -244,7 +244,7 @@ for (const [name, body, warning] of [
 }
 
 // A full or read-only cache folder. A cache folder that is a file makes every
-// write fail, also for root (the GNOME images run the tests as root).
+// write fail, also for root (test containers can run the tests as root).
 test('a cache that cannot be written returns the download and warns', () =>
     withFixture(async ({server, dir, session}) => {
         const cacheDir = path(dir, 'cache');

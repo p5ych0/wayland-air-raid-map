@@ -4,7 +4,7 @@
 # does not stop the suite.
 set -u
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export TZ=UTC LC_ALL=C.UTF-8 GSETTINGS_BACKEND=memory
+export TZ=UTC LC_ALL=C.UTF-8
 status=0
 for file in "$root"/tests/unit/test-*.js; do
     name=$(basename "$file")

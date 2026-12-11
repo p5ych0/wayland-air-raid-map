@@ -26,7 +26,7 @@ function setColor(cr, css) {
 }
 
 // Draws the banner as a PNG at path. It writes path.tmp and renames it over path,
-// so GNOME never shows a half-written banner. Throws if it cannot write the file.
+// so the wallpaper program never shows a half-written banner. Throws if it cannot write the file.
 export function drawBanner(path) {
     const surface = new Cairo.ImageSurface(Cairo.Format.RGB24, WIDTH, HEIGHT);
     const cr = new Cairo.Context(surface);

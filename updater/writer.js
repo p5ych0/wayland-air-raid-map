@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Writes the wallpaper picture so that GNOME Shell shows the new picture (spec 5.6).
+// Writes the picture files so that the wallpaper program never reads a half-written file (spec 5.6).
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 // in-place:  write over <name> (picture.png if the caller gives no name).
 // rename:    write <name>.tmp, then rename it over <name>.
 // alternate: write picture-a.png and picture-b.png in turn, and ignore <name>.
-//            The caller sets picture-uri to the returned path on each update.
+//            The caller shows the returned path on each update.
 export const RELOAD_METHODS = ['in-place', 'rename', 'alternate'];
 
 // Chosen in docs/decisions/2026-10-23-picture-reload-method.md.
@@ -69,7 +69,7 @@ export function removeFile(path) {
         throw new Error(`Cannot delete ${path}`);
 }
 
-// The file that GNOME does not show now: a missing file, or the older file.
+// The file that the wallpaper program does not show now: a missing file, or the older file.
 function nextAlternate(dir) {
     const [a, b] = ALTERNATES.map(name => GLib.build_filenamev([dir, name]));
     return modifiedTime(b) < modifiedTime(a) ? b : a;
