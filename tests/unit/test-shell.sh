@@ -23,7 +23,7 @@ for name in awww swww hyprctl systemctl logger; do
 printf '%s' "$name" >> "$log"
 for a in "\$@"; do printf ' [%s]' "\$a" >> "$log"; done
 echo >> "$log"
-[ "$name" != hyprctl ] || [ "\$1" != -j ] || cat "$tmp/monitors.json"
+[ "$name" != hyprctl ] || [ "\$1" != monitors ] || cat "$tmp/monitors.txt"
 [ "$name" != systemctl ] || [ -z "\${FAKE_SYSTEMCTL_FAIL:-}" ] || exit 1
 exit 0
 EOF2
@@ -41,10 +41,14 @@ done
 exit 1
 EOF2
 chmod +x "$bin/pgrep"
-cat > "$tmp/monitors.json" <<'EOF2'
-[{"id": 0, "name": "DP-1", "width": 1920},
- {"id": 1, "name": "HDMI-A-1", "width": 1280}]
-EOF2
+# Text form of `hyprctl monitors` (Hyprland 0.57.2 format, two monitors).
+{
+    for m in DP-1:0 HDMI-A-1:1; do
+        set -- "${m%%:*}" "${m##*:}"
+        printf 'Monitor %s (ID %s):\n\t1920x1080@60.00000 at 0x0\n\tdescription: Fake %s\n' "$1" "$2" "$1"
+        printf '\tactive workspace: 1 (1)\n\tspecial workspace: 0 ()\n\tscale: 1\n\n'
+    done
+} > "$tmp/monitors.txt"
 mkdir -p "$tmp/run/hypr/sig"
 : > "$tmp/run/hypr/sig/.socket.sock"
 : > "$tmp/sway.sock"
@@ -65,7 +69,7 @@ check "failed.sh with awww: exit" 0 "$(cat "$tmp/code")"
 check "failed.sh with awww" \
     "awww [img] [--resize] [no] [--fill-color] [0e1722] [--transition-type] [none] [/b/banner.png]" "$(calls)"
 check "failed.sh with awww: quiet" "" "$(cat "$tmp/out" "$tmp/err")"
-check "failed.sh checks only own processes" "1" "$(grep -c '^pgrep \[-u\] \[[0-9]*\] \[-x\]' "$log" | sed 's/^[2-9]/1/')"
+if grep -q '^pgrep \[-u\] \[[0-9]*\] \[-x\]' "$log"; then ok "failed.sh checks only own processes"; else nok "failed.sh checks only own processes"; fi
 
 run_failed "swww-daemon" /b/banner.png "${hypr_env[@]}"
 check "failed.sh with swww-daemon uses swww" \
@@ -74,7 +78,7 @@ check "failed.sh with swww-daemon uses swww" \
 run_failed "hyprpaper" /b/banner.png "${hypr_env[@]}"
 check "failed.sh with hyprpaper sets each output: exit" 0 "$(cat "$tmp/code")"
 check "failed.sh with hyprpaper sets each output" \
-    "hyprctl [-j] [monitors]
+    "hyprctl [monitors]
 hyprctl [hyprpaper] [wallpaper] [DP-1, /b/banner.png, contain]
 hyprctl [hyprpaper] [wallpaper] [HDMI-A-1, /b/banner.png, contain]" "$(calls)"
 

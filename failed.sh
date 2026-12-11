@@ -65,8 +65,8 @@ if [ "$compositor" = hyprland ] && running hyprpaper; then
     case $banner in
         *,*) fail "the banner path has a comma: $banner" 2 ;;
     esac
-    monitors=$(hyprctl -j monitors 2>&1) || fail "hyprctl -j monitors failed: $(oneline "$monitors")"
-    names=$(printf '%s\n' "$monitors" | sed -n 's/.*"name": *"\([^"]*\)".*/\1/p')
+    monitors=$(hyprctl monitors 2>&1) || fail "hyprctl monitors failed: $(oneline "$monitors")"
+    names=$(printf '%s\n' "$monitors" | sed -n 's/^Monitor \([^ ]*\) (ID [0-9]*):.*/\1/p')
     errors=
     for output in $names; do
         message=$(hyprctl hyprpaper wallpaper "$output, $banner, contain" 2>&1) ||
