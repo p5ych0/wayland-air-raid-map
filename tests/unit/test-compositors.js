@@ -68,6 +68,18 @@ test('readMonitors: zero enabled monitors throws', async () => {
     const runner = fakeRunner({status: 0, stdout: JSON.stringify([{name: 'X', disabled: true}]), stderr: ''});
     await assertRejects(readMonitors(hyprland, runner, {}), /no enabled monitors/);
 });
+// A compositor whose parse gives list as it is.
+const rawCompositor = list => ({name: 'raw', command: ['raw'], parse: () => list});
+const GOOD = {name: 'DP-1', width: 1920, height: 1080, scale: 1.25};
+test('readMonitors: invalid monitors are dropped', async () => {
+    const bad = [
+        {...GOOD, name: ''}, {...GOOD, name: 7}, {...GOOD, width: 0}, {...GOOD, height: 1080.5},
+        {...GOOD, width: '1920'}, {...GOOD, scale: 0}, {...GOOD, scale: NaN}, {...GOOD, scale: Infinity},
+        {...GOOD, scale: undefined}, null, 'DP-2'];
+    assertDeepEqual(await readMonitors(rawCompositor([...bad, GOOD]), fakeRunner({status: 0}), {}), [GOOD]);
+});
+test('readMonitors: only invalid monitors is no enabled monitor', async () =>
+    assertRejects(readMonitors(rawCompositor([{...GOOD, scale: -1}]), fakeRunner({status: 0}), {}), /^raw: no enabled monitors$/));
 test('readMonitors: non-zero exit throws with stderr', async () => {
     const runner = fakeRunner({status: 1, stdout: '', stderr: ' boom\n'});
     await assertRejects(readMonitors(niri, runner, {}), /niri msg --json outputs.*boom/);

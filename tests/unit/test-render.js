@@ -114,7 +114,8 @@ test('each monitor gets its own map', () => {
     }
 });
 
-// A monitor with the size and scale of an earlier monitor gets a copy of its pixels (Task 11b).
+// A monitor with the size and scale of an earlier monitor gets a copy of its pixels: one draw
+// for each size.
 const copies = display => monitorPlan(pictureLayout(parseDisplayOverride(display)).monitors)
     .map(({copyOf}, i, plan) => (copyOf ? plan.findIndex(entry => entry.rect === copyOf) : -1));
 
@@ -203,9 +204,9 @@ test('long region names stop at three lines', () => {
     }
 });
 
-// Spec 6.1: 64 px from each edge. On the left, the Ubuntu Dock covers x < 66, and x < 82
-// at its largest icon size (docs/decisions/2026-10-23-multi-monitor-mode.md), so the
-// text starts at 96.
+// 64 px from each edge. On the left, the Ubuntu Dock covers x < 66, and x < 82 at its
+// largest icon size (measured for the GNOME version, whose core this is), so the text
+// starts at 96.
 const LEFT = 96;
 
 test('text stays inside the margins, and right of the Ubuntu Dock', () => {

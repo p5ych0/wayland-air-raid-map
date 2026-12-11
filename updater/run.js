@@ -5,7 +5,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {renderPicture} from '../core/render.js';
 import {acceptAlerts, acceptThreats, buildView, emptyFeed, failFeed, renderKey} from '../core/view.js';
-import {readMonitors} from '../compositors/index.js';
+import {isMonitor, readMonitors} from '../compositors/index.js';
 import {budgetRunner, monotonicMs, RUN_BUDGET_MS} from './command.js';
 import {getJson} from './net.js';
 import {canonicalPath} from './paths.js';
@@ -25,10 +25,6 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 const isFeed = feed => isObject(feed) && 'payload' in feed &&
     typeof feed.lastSuccess === 'number' && typeof feed.lastChange === 'number' &&
     typeof feed.digest === 'string' && typeof feed.error === 'string';
-
-const isMonitor = m => isObject(m) && typeof m.name === 'string' && m.name !== '' &&
-    Number.isInteger(m.width) && m.width > 0 && Number.isInteger(m.height) && m.height > 0 &&
-    typeof m.scale === 'number' && Number.isFinite(m.scale) && m.scale > 0;
 
 // The state of the last run. A missing or damaged file, or a file of another
 // version, gives the start state. A damaged field gives the start value of that field.

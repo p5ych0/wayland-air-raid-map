@@ -68,6 +68,31 @@ test('html body is a failed request', async () => {
     server.stop();
 });
 
+const MIB = 1024 * 1024;
+// A JSON string of exactly size bytes.
+const jsonOfSize = size => `"${'x'.repeat(size - 2)}"`;
+test('a Content-Length above 16 MiB is a failed request', async () => {
+    const {server, base, session} = setup({'/big': {body: jsonOfSize(16 * MIB + 1)}});
+    await assertRequestError(getJson(session, base + '/big'), /^Response too large$/);
+    server.stop();
+});
+test('a body without a Content-Length stops at the limit', async () => {
+    const {server, base, session} = setup({'/big': {body: jsonOfSize(1001), chunked: true}});
+    await assertRequestError(getJson(session, base + '/big', {maxBytes: 1000}), /^Response too large$/);
+    server.stop();
+});
+test('a body of exactly the limit is read', async () => {
+    const {server, base, session} = setup({'/fit': {body: jsonOfSize(1000), chunked: true}, '/len': {body: jsonOfSize(1000)}});
+    assertEqual((await getJson(session, base + '/fit', {maxBytes: 1000})).json.length, 998);
+    assertEqual((await getJson(session, base + '/len', {maxBytes: 1000})).json.length, 998);
+    server.stop();
+});
+test('a body of 16 MiB is read', async () => {
+    const {server, base, session} = setup({'/big': {body: jsonOfSize(16 * MIB), chunked: true}});
+    assertEqual((await getJson(session, base + '/big')).json.length, 16 * MIB - 2);
+    server.stop();
+});
+
 test('refused connection is a failed request', async () => {
     const {server, base, session} = setup({});
     server.stop();
@@ -78,7 +103,7 @@ test('invalid url is a failed request', async () => {
     await assertRequestError(getJson(createSession(), 'not a url'), /^Invalid URL$/);
 });
 
-// The trust store (Task 11b): GnuTLS on Fedora reads it through p11-kit, which costs about
+// The trust store: GnuTLS on Fedora reads it through p11-kit, which costs about
 // 60 ms of CPU in each run. An https session loads the PEM file of the system CAs instead.
 const FIXTURES = GLib.build_filenamev([GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]), 'fixtures']);
 const TEST_CERT = GLib.build_filenamev([FIXTURES, 'test-tls-cert.pem']);

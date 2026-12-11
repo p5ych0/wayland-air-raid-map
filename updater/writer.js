@@ -3,17 +3,13 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-// in-place:  write over <name> (picture.png if the caller gives no name).
-// rename:    write <name>.tmp, then rename it over <name>.
-// alternate: write picture-a.png and picture-b.png in turn, and ignore <name>.
-//            The caller shows the returned path on each update.
-export const RELOAD_METHODS = ['in-place', 'rename', 'alternate'];
-
-// Chosen in docs/decisions/2026-10-23-picture-reload-method.md.
-export const DEFAULT_RELOAD_METHOD = 'rename';
+// in-place: write over <name> (picture.png if the caller gives no name). Use it only
+//           for a name that no output shows yet.
+// rename:   write <name>.tmp, then rename it over <name>. A reader sees the old file
+//           or the new file, never a half-written file.
+export const RELOAD_METHODS = ['in-place', 'rename'];
 
 const PICTURE = 'picture.png';
-const ALTERNATES = ['picture-a.png', 'picture-b.png'];
 // The IEND chunk: the last 12 bytes of every complete PNG file.
 const PNG_END = [0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82];
 
@@ -32,22 +28,11 @@ export function writePng(surface, path) {
     }
 }
 
-function modifiedTime(path) {
-    try {
-        const info = Gio.File.new_for_path(path).query_info(
-            'time::modified,time::modified-usec', Gio.FileQueryInfoFlags.NONE, null);
-        return info.get_attribute_uint64('time::modified') * 1e6 +
-            info.get_attribute_uint32('time::modified-usec');
-    } catch (e) {
-        return -1;
-    }
-}
-
 // rename(2) and unlink(2). Do not use Gio.File.move or Gio.File.delete for the
 // files of a run: with GVfs, GIO then also sends a metadata call, and
 // gvfsd-metadata writes ~/.local/share/gvfs-metadata on the home disk at each
-// update (Task 11: about 30 KB per run). The picture is in RAM so that repeated
-// writes do not wear the disk (spec 5.5).
+// update (about 30 KB per run, measured for the GNOME version). The picture is in RAM
+// so that repeated writes do not wear the disk (spec 5.5).
 export function renameFile(from, to) {
     if (GLib.rename(from, to) === 0) return;
     // GJS gives no errno after GLib.rename, so check the usual causes.
@@ -69,12 +54,6 @@ export function removeFile(path) {
         throw new Error(`Cannot delete ${path}`);
 }
 
-// The file that the wallpaper program does not show now: a missing file, or the older file.
-function nextAlternate(dir) {
-    const [a, b] = ALTERNATES.map(name => GLib.build_filenamev([dir, name]));
-    return modifiedTime(b) < modifiedTime(a) ? b : a;
-}
-
 // Writes the surface as a PNG file `name` in dir with the reload method, then
 // finishes the surface (also on an error). Returns the absolute path that the
 // wallpaper must show.
@@ -92,11 +71,6 @@ export function writePicture(surface, dir, method, name = PICTURE) {
         // mode 0755. A failed chmod does not stop the run, because the picture can
         // still be written.
         GLib.chmod(absDir, 0o700);
-        if (method === 'alternate') {
-            const path = nextAlternate(absDir);
-            writePng(surface, path);
-            return path;
-        }
         const path = GLib.build_filenamev([absDir, name]);
         if (method === 'in-place') {
             writePng(surface, path);

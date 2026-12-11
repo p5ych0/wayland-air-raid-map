@@ -30,6 +30,12 @@ test('show with an empty map makes no call', async () => {
 test('show: non-zero exit throws with stderr', async () => assertRejects(
     awww.show(fakeRunner([[/^awww img/, {status: 1, stdout: '', stderr: 'daemon not running\n'}]]), new Map([['A', '/a.png']])),
     /^awww img failed \(status 1\): daemon not running$/));
+test('show refuses a comma in an output name before any call', async () => {
+    const r = fakeRunner([[/^awww img/, OK]]);
+    await assertRejects(awww.show(r, new Map([['DP-1', '/p/a.png'], ['A,B', '/p/b.png']])),
+        /^awww cannot use an output name with a comma: A,B$/);
+    assertEqual(r.calls.length, 0);
+});
 test('shown parses JSON', async () => {
     const r = fakeRunner([[/^awww query --json/, queryOk(fixture('awww-query.json'))]]);
     assertDeepEqual([...(await awww.shown(r)).entries()], EXPECTED);

@@ -58,6 +58,10 @@ export function makeAwww(binary = 'awww') {
 
         // The options of the hyprpaper show call do not apply to awww.
         async show(runner, map, _options = {}) {
+            // awww splits the -o value on ',', so a comma in an output name cannot be sent.
+            for (const output of map.keys()) {
+                if (output.includes(',')) throw new Error(`awww cannot use an output name with a comma: ${output}`);
+            }
             const byPath = new Map();
             for (const [output, path] of map) {
                 if (!byPath.has(path)) byPath.set(path, []);

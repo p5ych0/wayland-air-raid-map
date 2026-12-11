@@ -5,7 +5,7 @@ import GLib from 'gi://GLib';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import {test, run, assertEqual, assertDeepEqual, assertTrue, assertThrows} from '../lib/assert.js';
 import {removeTree} from '../lib/files.js';
-import {DEFAULT_RELOAD_METHOD, RELOAD_METHODS, renameFile, writePicture} from '../../updater/writer.js';
+import {RELOAD_METHODS, renameFile, writePicture} from '../../updater/writer.js';
 
 function solid(r, g, b, width = 8, height = 4) {
     const surface = new Cairo.ImageSurface(Cairo.Format.RGB24, width, height);
@@ -30,10 +30,6 @@ function listDir(dir) {
     return names.sort();
 }
 
-function setModified(path, seconds) {
-    Gio.File.new_for_path(path).set_attribute_uint64('time::modified', seconds, Gio.FileQueryInfoFlags.NONE, null);
-}
-
 function withDir(fn) {
     const dir = GLib.dir_make_tmp('air-raid-writer-XXXXXX');
     try {
@@ -45,10 +41,7 @@ function withDir(fn) {
     }
 }
 
-test('the default method is one of the methods', () => {
-    assertDeepEqual(RELOAD_METHODS, ['in-place', 'rename', 'alternate']);
-    assertTrue(RELOAD_METHODS.includes(DEFAULT_RELOAD_METHOD));
-});
+test('the methods are in-place and rename', () => assertDeepEqual(RELOAD_METHODS, ['in-place', 'rename']));
 
 test('in-place writes picture.png and finishes the surface', () => withDir(dir => {
     const surface = solid(204, 26, 26);
@@ -124,17 +117,10 @@ test('a failed rename deletes the temporary file', () => withDir(dir => {
     }
 }));
 
-test('alternate writes over the older of two files', () => withDir(dir => {
-    const a = `${dir}/picture-a.png`, b = `${dir}/picture-b.png`;
-    assertEqual(writePicture(solid(204, 26, 26), dir, 'alternate'), a);
-    assertEqual(writePicture(solid(26, 26, 204), dir, 'alternate'), b, 'a missing file comes first');
-    setModified(a, 1000);
-    setModified(b, 2000);
-    assertEqual(writePicture(solid(26, 204, 26), dir, 'alternate'), a);
-    assertDeepEqual(centerOf(a), [26, 204, 26]);
-    setModified(a, 3000);
-    assertEqual(writePicture(solid(204, 204, 26), dir, 'alternate'), b);
-    assertDeepEqual(listDir(dir), ['picture-a.png', 'picture-b.png']);
+test('alternate is not a method', () => withDir(dir => {
+    const surface = solid(1, 2, 3);
+    assertThrows(() => writePicture(surface, dir, 'alternate'));
+    assertDeepEqual(listDir(dir), []);
 }));
 
 test('a relative folder gives an absolute path', () => withDir(dir => {

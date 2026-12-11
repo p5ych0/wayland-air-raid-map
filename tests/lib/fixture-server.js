@@ -25,10 +25,18 @@ export function startServer(routes, {port = 0} = {}) {
             msg.set_status(404, null);
             return;
         }
-        const {status = 200, body = '', etag = null, delayMs = 0, dripMs = 0} = route;
+        const {status = 200, body = '', etag = null, delayMs = 0, dripMs = 0, chunked = false} = route;
         const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : body;
         if (dripMs) {
             drip(msg, status, bytes, dripMs);
+            return;
+        }
+        // chunked: the answer has no Content-Length.
+        if (chunked) {
+            msg.set_status(status, null);
+            msg.get_response_headers().set_encoding(Soup.Encoding.CHUNKED);
+            msg.get_response_body().append(bytes);
+            msg.get_response_body().complete();
             return;
         }
         const respond = () => {

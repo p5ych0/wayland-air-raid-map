@@ -5,7 +5,10 @@
 // Exit 1: a run error, with one line on stderr; systemd then shows the failure banner.
 // Variables: AIR_RAID_MAP_LABEL_MODE (updated | unchanged; the default comes from the
 // wallpaper program), the compositor variables (HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK,
-// NIRI_SOCKET), AIR_RAID_MAP_DISPLAY (tests) and AIR_RAID_MAP_API_BASE (net.js).
+// NIRI_SOCKET) and AIR_RAID_MAP_API_BASE (net.js).
+// Test hook: AIR_RAID_MAP_DISPLAY='WxH@S[,...]' replaces the monitor list
+// (compositors/index.js). Its outputs are named OUT-1, OUT-2, ..., which no real
+// compositor has, so do not set it in a real session.
 import GLib from 'gi://GLib';
 import System from 'system';
 import {detectBackend} from '../backends/index.js';
