@@ -46,7 +46,7 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
         fileNames: 'unique',
         labelMode: 'updated',
 
-        timeoutMessage: () => `hyprpaper did not show the new picture in ${limitMs / 1000} s`,
+        timeoutMessage: (limit = limitMs) => `hyprpaper did not show the new picture in ${limit / 1000} s`,
 
         async shown(runner) {
             const text = await hyprctl(runner, ['hyprctl', 'hyprpaper', 'listactive'],
@@ -59,8 +59,10 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
             return map;
         },
 
-        async show(runner, map) {
+        // options.limitMs can make the wait shorter than limitMs (the time left in the run).
+        async show(runner, map, options = {}) {
             if (map.size === 0) return;
+            const limit = Math.min(limitMs, options.limitMs ?? Infinity);
             // hyprctl joins the arguments with ',', so a comma cannot be escaped.
             for (const [output, path] of map) {
                 for (const value of [output, path]) {
@@ -80,7 +82,7 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
             for (;;) {
                 const now = await backend.shown(runner);
                 if (expected.every(([output, path]) => now.get(output) === path)) return;
-                if ((GLib.get_monotonic_time() - start) / 1000 >= limitMs) throw new Error(backend.timeoutMessage());
+                if ((GLib.get_monotonic_time() - start) / 1000 >= limit) throw new Error(backend.timeoutMessage(limit));
                 await sleep(intervalMs);
             }
         },

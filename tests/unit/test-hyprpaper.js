@@ -42,6 +42,14 @@ test('show waits for every output', async () => {
 test('show gives up after the limit', async () => assertRejects(
     fast.show(fakeRunner([[/wallpaper/, OK], [/listactive/, list('DP-1: /p/old.png\n')]]), new Map([['DP-1', '/p/new.png']])),
     /did not show/));
+test('show: a smaller limitMs option shortens the wait', async () => assertRejects(
+    fast.show(fakeRunner([[/wallpaper/, OK], [/listactive/, list('DP-1: /p/old.png\n')]]),
+        new Map([['DP-1', '/p/new.png']]), {limitMs: 50}),
+    /^hyprpaper did not show the new picture in 0\.05 s$/));
+test('show: a larger limitMs option does not extend the wait', async () => assertRejects(
+    fast.show(fakeRunner([[/wallpaper/, OK], [/listactive/, list('DP-1: /p/old.png\n')]]),
+        new Map([['DP-1', '/p/new.png']]), {limitMs: 60000}),
+    /^hyprpaper did not show the new picture in 0\.2 s$/));
 test('default give-up message names 2 s', async () => {
     const quick = makeHyprpaper({intervalMs: 10, limitMs: 2000});
     assertEqual(quick.timeoutMessage(), 'hyprpaper did not show the new picture in 2 s');

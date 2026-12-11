@@ -2,7 +2,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {test, run, assertEqual, assertDeepEqual, assertRejects, assertTrue} from '../lib/assert.js';
-import {runCommand, realRunner} from '../../updater/command.js';
+import {budgetRunner, runCommand, realRunner} from '../../updater/command.js';
 import {fakeRunner} from '../lib/fake-runner.js';
 
 test('runCommand: echo', async () => assertDeepEqual(await runCommand(['echo', 'hi']), {status: 0, stdout: 'hi\n', stderr: ''}));
@@ -34,6 +34,32 @@ test('runCommand: timeout leaves no zombie child', async () => {
     }
     assertDeepEqual(zombies, []);
 });
+// A runner that records the options of each call.
+const recorder = () => {
+    const r = {options: [], run: async (argv, options) => {
+        r.options.push(options);
+        return {status: 0, stdout: '', stderr: ''};
+    }};
+    return r;
+};
+test('budgetRunner: a command gets 5 s or the time that is left, whichever is less', async () => {
+    const inner = recorder();
+    let clock = 0;
+    const r = budgetRunner(inner, 10000, () => clock);
+    await r.run(['a']);
+    clock = 7000;
+    await r.run(['b']);
+    await r.run(['c'], {timeoutMs: 1000});
+    assertDeepEqual(inner.options.map(o => o.timeoutMs), [5000, 3000, 1000]);
+});
+test('budgetRunner: refuses a command when less than 300 ms is left', async () => {
+    const inner = recorder();
+    const r = budgetRunner(inner, 10000, () => 9701);
+    await assertRejects(r.run(['a']), /^The run used its time budget of 22 s\.$/);
+    assertEqual(inner.options.length, 0);
+});
+test('budgetRunner: remaining() is the time left', () =>
+    assertEqual(budgetRunner(recorder(), 10000, () => 4000).remaining(), 6000));
 test('fakeRunner: matches in order, records calls, rejects without match', async () => {
     const r = fakeRunner([[/^a b/, {stdout: 'x'}], [/./, {status: 2}]]);
     assertEqual((await r.run(['a', 'b'])).stdout, 'x');

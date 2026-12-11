@@ -44,8 +44,10 @@ function fakeCompositor(socket) {
 function fakeRunner(ctx) {
     return {
         calls: [],
-        async run(argv) {
+        options: [],
+        async run(argv, options) {
             this.calls.push(argv);
+            this.options.push(options);
             if (argv[0] !== 'fake-outputs') throw new Error(`fake runner: no answer for ${argv.join(' ')}`);
             if (ctx.monitorError) return {status: 1, stdout: '', stderr: ctx.monitorError};
             return {status: 0, stdout: JSON.stringify(ctx.monitors), stderr: ''};
@@ -62,14 +64,16 @@ function fakeBackend(fileNames = 'stable', name = fileNames === 'stable' ? 'awww
         labelMode: 'updated',
         map: new Map(),
         shows: [],
+        showOptions: [],
         shownError: null,
         showError: null,
         async shown() {
             if (backend.shownError) throw new Error(backend.shownError);
             return new Map(backend.map);
         },
-        async show(_runner, map) {
+        async show(_runner, map, options) {
             backend.shows.push(new Map(map));
+            backend.showOptions.push(options);
             if (backend.showError) throw new Error(backend.showError);
             for (const [output, path] of map) backend.map.set(output, path);
         },
@@ -509,6 +513,25 @@ test('invalid alerts keep the last valid alerts', () => withRun(async ({server, 
     assertDeepEqual(state.alerts.payload, ALERTS);
 }));
 
+const monotonicMs = () => GLib.get_monotonic_time() / 1000;
+test('a run with no time left rejects and shows nothing', () => withRun(async ({backend, once}) => {
+    await assertRejects(once({deadline: monotonicMs() - 1}), /The run used its time budget of 22 s\./);
+    assertEqual(backend.shows.length, 0);
+}));
+test('a command gets no more than the time left in the run', () => withRun(async ({runner, once}) => {
+    await once({deadline: monotonicMs() + 3000});
+    const timeout = runner.options[0].timeoutMs;
+    assertTrue(timeout > 2000 && timeout <= 3000, `timeout ${timeout}`);
+}));
+test('the show call gets the time left as its wait limit', () => withRun(async ({backend, once}) => {
+    await once({deadline: monotonicMs() + 1500});
+    const limit = backend.showOptions[0].limitMs;
+    assertTrue(limit > 0 && limit <= 1500, `limit ${limit}`);
+}));
+test('the wait limit of the show call is 2 s at most', () => withRun(async ({backend, once}) => {
+    await once({deadline: monotonicMs() + 20000});
+    assertEqual(backend.showOptions[0].limitMs, 2000);
+}));
 test('a failed monitor list uses the last monitor list', () => withRun(async ({ctx, once}) => {
     await once();
     ctx.monitorError = 'no answer';

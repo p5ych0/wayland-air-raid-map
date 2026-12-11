@@ -10,7 +10,7 @@ function isNotFound(e) {
 
 // Resolves {status, stdout, stderr}. Rejects with '<argv[0]>: no answer in N s' on a
 // timeout and '<argv[0]>: not found' if the program does not exist.
-export async function runCommand(argv, {timeoutMs = 5000} = {}) {
+export async function runCommand(argv, {timeoutMs = COMMAND_TIMEOUT_MS} = {}) {
     let proc;
     try {
         proc = new Gio.Subprocess({argv, flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE});
@@ -53,3 +53,29 @@ export async function runCommand(argv, {timeoutMs = 5000} = {}) {
 }
 
 export const realRunner = {run: runCommand};
+
+// One run must end before systemd stops it (TimeoutStartSec=25s). The 3 s that are
+// left go to the start of GJS and to the end of the run.
+export const RUN_BUDGET_MS = 22000;
+const COMMAND_TIMEOUT_MS = 5000;
+const MIN_COMMAND_MS = 300;
+
+export const monotonicMs = () => GLib.get_monotonic_time() / 1000;
+
+// A runner that keeps every command inside the run deadline (monotonic ms). A command
+// gets 5 s (or its own smaller timeout) or the time that is left, whichever is less.
+// With less than 300 ms left, a command does not start and the call rejects.
+// remaining() gives the time that is left.
+export function budgetRunner(runner, deadline, now = monotonicMs) {
+    const remaining = () => deadline - now();
+    return {
+        remaining,
+        async run(argv, options = {}) {
+            const left = remaining();
+            if (left < MIN_COMMAND_MS)
+                throw new Error(`The run used its time budget of ${RUN_BUDGET_MS / 1000} s.`);
+            const timeoutMs = Math.min(options.timeoutMs ?? COMMAND_TIMEOUT_MS, Math.floor(left));
+            return runner.run(argv, {...options, timeoutMs});
+        },
+    };
+}

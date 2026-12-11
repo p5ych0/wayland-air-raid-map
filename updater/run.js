@@ -6,6 +6,7 @@ import GLib from 'gi://GLib';
 import {renderPicture} from '../core/render.js';
 import {acceptAlerts, acceptThreats, buildView, emptyFeed, failFeed, renderKey} from '../core/view.js';
 import {readMonitors} from '../compositors/index.js';
+import {budgetRunner, monotonicMs, RUN_BUDGET_MS} from './command.js';
 import {getJson} from './net.js';
 import {canonicalPath} from './paths.js';
 import {pictureGroups} from './pictures.js';
@@ -14,6 +15,8 @@ import {VERSION} from './version.js';
 import {writePicture} from './writer.js';
 
 const STATE_VERSION = 1;
+// The longest time that the wallpaper program can take to show a new picture.
+const SHOW_WAIT_MS = 2000;
 
 const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
 
@@ -174,6 +177,10 @@ function applyResponse(feed, settled, accept) {
 // in the state file, or an error while drawing, writing or showing a picture. After a
 // run error the state file does not change, so the next run tries again.
 // version is the program version in the render key (core/view.js renderKey).
+// deadline (monotonic ms, default: 22 s from now) is the end of the time budget of the
+// run. Every command gets the time that is left, 5 s at most; a command with less than
+// 300 ms left does not start and the run rejects. The network requests keep their own
+// 15 s deadline.
 //
 // A run error while the compositor socket is gone is the end of the session too: at
 // logout the wallpaper program and the compositor stop during the run, and the failure
@@ -183,8 +190,9 @@ export async function runOnce(options) {
     const socket = socketOf(options.compositor, options.env);
     if (socketGone(socket))
         return {sessionEnded: true, drew: false, shown: new Map(), warnings: []};
+    const deadline = options.deadline ?? monotonicMs() + RUN_BUDGET_MS;
     try {
-        return await runSteps(options);
+        return await runSteps({...options, runner: budgetRunner(options.runner, deadline)});
     } catch (e) {
         if (!socketGone(socket)) throw e;
         return {sessionEnded: true, drew: false, shown: new Map(), warnings: [`${messageOf(e)} (the session ended)`]};
@@ -278,7 +286,8 @@ async function runSteps({session, env, runner, compositor, backend, paths, now, 
             const current = onScreen.get(output);
             if (drew || current === undefined || canonical(current) !== canonical(path)) toShow.set(output, path);
         }
-        if (toShow.size > 0) await backend.show(runner, toShow);
+        // hyprpaper waits up to 2 s for the picture, but not past the deadline.
+        if (toShow.size > 0) await backend.show(runner, toShow, {limitMs: Math.min(SHOW_WAIT_MS, runner.remaining())});
         // Every current output now shows its wanted picture (the same file for the outputs
         // that got no show call).
         // The picture is good even if the state cannot be saved; the next run then draws again.

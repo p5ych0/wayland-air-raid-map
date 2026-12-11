@@ -56,7 +56,8 @@ export function makeAwww(binary = 'awww') {
             return parseText(result.stdout);
         },
 
-        async show(runner, map) {
+        // The options of the hyprpaper show call do not apply to awww.
+        async show(runner, map, _options = {}) {
             const byPath = new Map();
             for (const [output, path] of map) {
                 if (!byPath.has(path)) byPath.set(path, []);

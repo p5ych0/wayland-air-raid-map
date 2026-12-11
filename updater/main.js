@@ -10,7 +10,7 @@ import GLib from 'gi://GLib';
 import System from 'system';
 import {detectBackend} from '../backends/index.js';
 import {detectCompositor} from '../compositors/index.js';
-import {realRunner} from './command.js';
+import {monotonicMs, realRunner, RUN_BUDGET_MS} from './command.js';
 import {apiBase, createSession} from './net.js';
 import {processNames} from './processes.js';
 import {runOnce, sessionEnded} from './run.js';
@@ -46,12 +46,13 @@ function choice(env, variable, allowed, fallback) {
 }
 
 // The session ended: the timer stops itself (spec 5.7). A failure is a warning only,
-// because the run did its work.
+// because the run did its work. --no-block returns at once; the 2 s limit keeps a run
+// that used its 22 s budget inside TimeoutStartSec=25s.
 async function stopTimer() {
     print(`${NAME}: the session ended; stopping the timer`);
     const argv = ['systemctl', '--user', 'stop', '--no-block', TIMER];
     try {
-        const result = await realRunner.run(argv);
+        const result = await realRunner.run(argv, {timeoutMs: 2000});
         if (result.status !== 0)
             warn(`cannot stop the timer: ${argv.join(' ')} failed with status ${result.status}: ${result.stderr}`);
     } catch (e) {
@@ -60,6 +61,8 @@ async function stopTimer() {
 }
 
 async function main() {
+    // The time budget starts here, before the first command.
+    const deadline = monotonicMs() + RUN_BUDGET_MS;
     const env = environment();
     const compositor = detectCompositor(env);
     if (!compositor) throw new Error(NO_COMPOSITOR);
@@ -79,6 +82,7 @@ async function main() {
         backend,
         paths: appPaths(),
         now: Date.now(),
+        deadline,
         base,
         labelMode: choice(env, 'AIR_RAID_MAP_LABEL_MODE', LABEL_MODES, backend.labelMode),
     });
