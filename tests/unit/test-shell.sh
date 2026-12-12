@@ -135,28 +135,29 @@ check "failed.sh finds the daemon through /proc without pgrep" \
     "0|awww [img] [--resize] [no] [--fill-color] [0e1722] [--transition-type] [none] [/b/banner.png]" "$code|$(calls)"
 
 # start script
-render() { sed -e "s|@APPDIR@|/app|g" "$1"; }
 run_start() {
     : > "$log"
-    render "$root/start.sh.in" > "$tmp/start"
+    cp "$root/start.sh.in" "$tmp/start"
     env -i PATH="${start_path:-$bin:/usr/bin:/bin}" "$@" /bin/sh "$tmp/start" > "$tmp/out" 2> "$tmp/err"
     echo $? > "$tmp/code"
 }
 run_start WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=Hyprland HYPRLAND_INSTANCE_SIGNATURE=sig
 check "start script imports variables then starts timer" \
     "systemctl [--user] [import-environment] [WAYLAND_DISPLAY] [XDG_CURRENT_DESKTOP] [HYPRLAND_INSTANCE_SIGNATURE]
+systemctl [--user] [unset-environment] [SWAYSOCK] [NIRI_SOCKET]
 systemctl [--user] [start] [wayland-air-raid-map.timer]" "$(calls)"
 check "start script exits 0" 0 "$(cat "$tmp/code")"
 run_start
 check "start script with no variables only starts the timer" \
-    "systemctl [--user] [start] [wayland-air-raid-map.timer]" "$(calls)"
+    "systemctl [--user] [unset-environment] [WAYLAND_DISPLAY] [XDG_CURRENT_DESKTOP] [HYPRLAND_INSTANCE_SIGNATURE] [SWAYSOCK] [NIRI_SOCKET]
+systemctl [--user] [start] [wayland-air-raid-map.timer]" "$(calls)"
 FAKE_SYSTEMCTL_FAIL=1 run_start WAYLAND_DISPLAY=wayland-1 FAKE_SYSTEMCTL_FAIL=1
 check "start script exits 0 when systemctl fails" 0 "$(cat "$tmp/code")"
-check "start script logs each error with logger" 2 "$(grep -c '^logger \[-t\] \[wayland-air-raid-map\]' "$log")"
+check "start script logs each error with logger" 3 "$(grep -c '^logger \[-t\] \[wayland-air-raid-map\]' "$log")"
 rm "$bin/logger"
 start_path=$bin
 FAKE_SYSTEMCTL_FAIL=1 run_start WAYLAND_DISPLAY=wayland-1 FAKE_SYSTEMCTL_FAIL=1
-check "start script without logger: exit 0, message on stderr" "0|2" \
+check "start script without logger: exit 0, message on stderr" "0|3" \
     "$(cat "$tmp/code")|$(grep -c 'wayland-air-raid-map' "$tmp/err")"
 
 # units

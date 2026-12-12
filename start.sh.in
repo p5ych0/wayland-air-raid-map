@@ -1,8 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # The start command (spec 5.7). The compositor start line runs it. It copies the
-# session variables that are set into the systemd user manager, then starts the
-# timer. It always exits 0, so a failure here never stops the compositor start.
+# session variables that are set into the systemd user manager and removes the ones
+# that are not set (a SWAYSOCK of an earlier Sway session must not stay), then
+# starts the timer. It always exits 0, so a failure here never stops the compositor start.
 # install.sh imports the same variables (SESSION_VARIABLES); keep the two lists the same.
 # install.sh installs this file as "start".
 
@@ -15,15 +16,22 @@ log() {
 }
 
 names=
+unset_names=
 for name in WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK NIRI_SOCKET; do
     if eval "[ -n \"\${$name+x}\" ]"; then
         names="$names $name"
+    else
+        unset_names="$unset_names $name"
     fi
 done
 
+# shellcheck disable=SC2086 # The names have no spaces or wildcards.
 if [ -n "$names" ]; then
-    # shellcheck disable=SC2086 # The names have no spaces or wildcards.
     systemctl --user import-environment $names || log "systemctl import-environment failed"
+fi
+# shellcheck disable=SC2086 # The names have no spaces or wildcards.
+if [ -n "$unset_names" ]; then
+    systemctl --user unset-environment $unset_names || log "systemctl unset-environment failed"
 fi
 systemctl --user start wayland-air-raid-map.timer || log "systemctl start wayland-air-raid-map.timer failed"
 exit 0
