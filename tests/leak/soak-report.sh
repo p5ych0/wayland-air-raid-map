@@ -5,8 +5,9 @@
 # after the end (the final verdicts).
 # Usage: tests/leak/soak-report.sh [<soak folder>]
 #   With no folder: the 24-hour soak (tests/leak/out/soak-latest), and the 1-hour niri run
-#   (tests/leak/out/niri/soak-latest) if it exists. If it does not exist and the user timer
-#   wayland-air-raid-map-soak-niri.timer is active, the niri run is PENDING.
+#   (tests/leak/out/niri/soak-latest). If that folder does not exist: while the user timer
+#   wayland-air-raid-map-soak-niri.timer waits, the niri run is PENDING (2); else the
+#   niri run did not run (3), also while the 24-hour soak runs, because it cannot start now.
 # For each soak folder: the state of the soak (running or ended, the planned end of each
 # role, the last lines of soak.log), then the output of tests/leak/summarize.js --soak.
 # The files of a VM role come over ssh every 300 s (tests/leak/soak.sh), so while the
@@ -15,9 +16,10 @@
 #   0  the soak is over ("done"), and no line is FAIL;
 #   1  a line is FAIL (also while the soak runs, and for an aborted soak);
 #   2  no line is FAIL, and the soak runs (PENDING), or the niri run is scheduled;
-#   3  soak.sh does not run, and there is no "done" and no "aborted" file (for example
-#      after SIGKILL or a host reboot). The data that exists is judged as final. This
-#      status wins over 1: the end record is missing, so the soak is not complete;
+#   3  the niri run did not run (see above); or soak.sh does not run, and there is no
+#      "done" and no "aborted" file (for example after SIGKILL or a host reboot): the
+#      data that exists is judged as final. This status wins over 1: the soak is not
+#      complete;
 #   4  a usage error, or summarize.js cannot read the data.
 # SOAK_REPORT_OUT: the output folder of soak.sh (default tests/leak/out; for tests).
 set -u -o pipefail
@@ -98,10 +100,11 @@ echo "# the 1-hour niri run:"
 if [ -e "$out/niri/soak-latest" ]; then
     report "$out/niri/soak-latest"
     note $?
-elif [ "$(systemctl --user is-active "$NIRI_TIMER" 2> /dev/null)" = active ]; then
+elif [ "$(systemctl --user show -p SubState --value "$NIRI_TIMER" 2> /dev/null)" = waiting ]; then
     echo "PENDING: the niri run is scheduled: $(systemctl --user list-timers --all --no-legend "$NIRI_TIMER" 2> /dev/null | head -n 1)"
     note 2
 else
-    echo "# no niri run, and no active $NIRI_TIMER"
+    echo "FAIL: the niri 1-hour run did not run (no folder $out/niri/soak-latest, and $NIRI_TIMER does not wait)"
+    note 3
 fi
 exit "$worst"

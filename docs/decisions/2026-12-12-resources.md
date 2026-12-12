@@ -134,7 +134,8 @@ The pass rules of check 5 (`summarize.js --soak`):
 - **Picture changes (added in fix round 1):** the updater changes its picture at least 10 times per hour of the soak (mode A gives about 60); at most 1 % of the control sets fail; the good control sets are 90 % to 110 % of the picture changes of the updater. While the soak runs, the last rule gives REVIEW lines, not verdicts, because the Hyprland control can be 5 minutes behind.
 - **Check 4 (added in fix round 1):** a run with no `CPUUsageNSec` fails ("CPU data missing"), as a run with no `MemoryPeak` does; a missing or empty `journal.txt` fails ("journal missing").
 - **The hyprpaper information role:** its data problems (gaps, too few samples) are WARNING lines, not failures.
-- **Exit status of `soak-report.sh`:** 0 the soak is over with no FAIL; 1 a FAIL line; 2 the soak runs (PENDING) with no FAIL; 3 `soak.sh` stopped with no `done` and no `aborted` file (the data is judged as final; 3 wins over 1); 4 a usage or data error.
+- **The medians (added in fix round 2):** the plateau rule uses the largest PSS of each half, so one peak can hide a rise. An INFO line gives the median PSS of each half after the warm-up for the updater and the control. The final judgment compares these median rows too: a median rise of the updater above the rise of the control needs a cause, also when the rule passes.
+- **Exit status of `soak-report.sh`:** 0 the soak is over with no FAIL; 1 a FAIL line; 2 the soak runs (PENDING) with no FAIL; 3 `soak.sh` stopped with no `done` and no `aborted` file (the data is judged as final; 3 wins over 1), or the niri run did not run; 4 a usage or data error.
 - **Mode A gate:** if awww fails check 5, the awww backend changes to `labelMode: 'unchanged'` (mode B), with a unit test, and this record gets the reason.
 
 The commands:
@@ -191,6 +192,8 @@ SOAK_OUT_DIR=tests/leak/out/niri tests/leak/soak.sh 3600 niri-updater
 ```
 
 It starts after the hyprpaper information role ends, so the number of machines does not rise. A transient user timer starts it: `wayland-air-raid-map-soak-niri.timer`, at 2026-12-12 05:35 UTC; the run ends at about 06:37 UTC. A 3-minute live test of the role passed every rule except the MemoryPeak trend, which is not meaningful for 6 runs. It has the check 4 rules, and the PSS and CPU of awww-daemon with no control (INFO lines; REVIEW for 1 % of one core or more, or a PSS rise above 1 unit). `soak-report.sh` with no argument reports it after the 24-hour soak.
+
+The timer was made again at 03:55 UTC with `--collect` (CollectMode=inactive-or-failed) and the same start time; the command is in the header of `tests/leak/soak.sh`. If the niri folder does not exist after the timer elapsed, `soak-report.sh` prints "the niri 1-hour run did not run" and exits 3.
 
 PENDING.
 

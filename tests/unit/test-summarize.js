@@ -391,14 +391,15 @@ test('an aborted soak fails', () => {
 });
 
 // tests/leak/soak-report.sh with no argument, on a made-up output folder: out/soak-latest
-// (soakFiles), and out/niri/soak-latest if niri is given. lock: out/soak.lock has the PID
-// of this test (the soak runs). niriLock: the same for out/niri. timer: the fake systemctl
-// says that the timer of the niri run is active.
+// (soakFiles), and out/niri/soak-latest with the files of niri (default: a niri run that
+// passed; null: no niri folder). lock: out/soak.lock has the PID of this test (the soak
+// runs). niriLock: the same for out/niri. timer: the sub-state of the timer of the niri
+// run (waiting: it did not start yet; elapsed; null: the timer is not loaded).
 const REPORT = GLib.filename_from_uri(
     GLib.Uri.resolve_relative(import.meta.url, '../leak/soak-report.sh', GLib.UriFlags.NONE))[0];
 const SELF = String(new Gio.Credentials().get_unix_pid());
 
-function report(files, {lock = false, niri = null, niriLock = false, timer = false} = {}) {
+function report(files, {lock = false, niri = niriFiles(), niriLock = false, timer = null} = {}) {
     const dir = GLib.dir_make_tmp('air-raid-report-XXXXXX');
     try {
         const put = (base, entries) => {
@@ -419,6 +420,7 @@ function report(files, {lock = false, niri = null, niriLock = false, timer = fal
         GLib.mkdir_with_parents(`${dir}/bin`, 0o700);
         GLib.file_set_contents(`${dir}/bin/systemctl`, `#!/bin/bash
 case "$*" in
+    *SubState*) ${timer ? `echo ${timer}` : 'echo; exit 1'} ;;
     *is-active*) ${timer ? 'echo active' : 'echo inactive; exit 3'} ;;
     *list-timers*) echo "Sat 2026-12-12 05:30:00 UTC 2h left - - wayland-air-raid-map-soak-niri.timer wayland-air-raid-map-soak-niri.service" ;;
     *) exit 1 ;;
@@ -483,14 +485,36 @@ test('soak-report.sh also reports the 1-hour niri run', () => {
     assertEqual(both.status, 0, `exit status; output:\n${both.output}`);
     const running = report(soakFiles(), {niri: niriFiles({done: false}), niriLock: true});
     assertEqual(running.status, 2, `exit status; output:\n${running.output}`);
-    const scheduled = report(soakFiles(), {timer: true});
+    const scheduled = report(soakFiles({hours: 24, samplesHours: 3, done: false}), {lock: true, niri: null, timer: 'waiting'});
     assertTrue(scheduled.output.includes('the niri run is scheduled'), scheduled.output);
     assertEqual(scheduled.status, 2, `exit status; output:\n${scheduled.output}`);
-    assertEqual(report(soakFiles()).status, 0, 'no niri run and no timer');
     const climb = {updater: {pss: t => Math.round(3 * UNIT * t / (4 * 3600))}};
-    assertEqual(report(soakFiles(climb), {timer: true}).status, 1, 'a FAIL wins over a scheduled niri run');
+    assertEqual(report(soakFiles({...climb, hours: 24, samplesHours: 3, done: false}), {lock: true, niri: null, timer: 'waiting'}).status,
+        1, 'a FAIL wins over a scheduled niri run');
     assertEqual(report(soakFiles({hours: 24, samplesHours: 3, done: false}), {niri: niriFiles({done: false})}).status, 3,
         'a stopped soak wins over a running one');
+});
+
+test('soak-report.sh exits 3 when the niri run did not run', () => {
+    // The 24-hour soak is over, and the timer is gone with no niri folder.
+    const gone = report(soakFiles(), {niri: null});
+    assertTrue(gone.output.includes('the niri 1-hour run did not run'), gone.output);
+    assertEqual(gone.status, 3, `exit status; output:\n${gone.output}`);
+    // The timer elapsed, but the run made no folder.
+    assertEqual(report(soakFiles(), {niri: null, timer: 'elapsed'}).status, 3, 'an elapsed timer with no folder');
+    // The soak stopped with no end record, and no niri folder.
+    assertEqual(report(soakFiles({hours: 24, samplesHours: 3, done: false}), {niri: null}).status, 3, 'a stopped soak');
+    // The soak runs, but the timer is gone with no niri folder: the run cannot start now.
+    assertEqual(report(soakFiles({hours: 24, samplesHours: 3, done: false}), {lock: true, niri: null}).status, 3,
+        'a running soak with no timer');
+});
+
+test('check 5 prints the median PSS of each half for the updater and the control', () => {
+    // The updater: 1,000 KB more in the second half.
+    const result = soak({updater: {pss: t => (t >= 8400 ? 1000 : 0)}});
+    const line = result.lines.find(l => l.startsWith('INFO: sway-updater: median PSS KB of the halves'));
+    assertTrue(line !== undefined, result.output);
+    assertTrue(line.includes('sway-updater 60000 -> 61000 (+1000)') && line.includes('sway-control 60000 -> 60000 (+0)'), line);
 });
 
 await run();

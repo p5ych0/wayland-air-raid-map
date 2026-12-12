@@ -41,6 +41,8 @@
 //   the warm-up minus the largest in the first half, minus the same rise of the
 //   control (0 if the control falls), is at most 1 unit (8,100 KB, one 1920x1080 RGBA picture buffer); the
 //   wallpaper program of the updater role uses less than 1 % of one core on average.
+//   An INFO line gives the median PSS of each half for both roles: the final judgment
+//   compares these rows too, because one peak can hide a rise from the rule.
 //   The trends of PSS, anonymous PSS, shmem PSS and RSS are printed; an added PSS trend
 //   in the second half above 1 unit per day (337.5 KB/h) is a REVIEW line. The picture
 //   changes of the updater (a new inode of a picture file after a run) and the sets of
@@ -353,6 +355,8 @@ function daemonSummary(role, cut, warmup) {
         rise: firstHalf && secondHalf ? secondHalf.pss_kb - firstHalf.pss_kb : NaN, firstHalf, secondHalf,
         pss: trend(use, 'pss_kb'), anon: trend(use, 'pss_anon_kb'), shmem: trend(use, 'pss_shmem_kb'), rss: trend(use, 'rss_kb'),
         lateSlope: trend(use.filter(s => s.elapsed_s >= mid), 'pss_kb'),
+        firstMedian: median(use.filter(s => s.elapsed_s < mid).map(s => s.pss_kb)),
+        secondMedian: median(use.filter(s => s.elapsed_s >= mid).map(s => s.pss_kb)),
         cpu, cpuShare: cpu / seconds * 100,
         load: median(samples.map(s => s.load1).filter(Number.isFinite)),
     };
@@ -414,6 +418,10 @@ function pairChecks(updater, control, final) {
     verdict(Number.isFinite(added) && added <= RISE_LIMIT_UNITS * UNIT_KB,
         `${updater.name}: ${updater.daemon} PSS: the rise of the largest value from the first to the second half, ` +
         `minus the rise of the control, is at most ${RISE_LIMIT_UNITS} unit (added rise ${fixed(added, 0)} KB)`);
+    // The rule uses the largest values; the medians show a rise that a peak can hide.
+    const halves = r => `${r.name} ${fixed(r.firstMedian, 0)} -> ${fixed(r.secondMedian, 0)} ` +
+        `(${r.secondMedian - r.firstMedian >= 0 ? '+' : ''}${fixed(r.secondMedian - r.firstMedian, 0)})`;
+    print(`INFO: ${updater.name}: median PSS KB of the halves after the warm-up: ${halves(u)}; ${halves(c)}`);
     const addedSlope = u.lateSlope - c.lateSlope;
     print(`  added PSS trend in the second half: ${fixed(addedSlope)} KB/h (review above ${fixed(SLOPE_REVIEW_KB_H)} KB/h)`);
     if (addedSlope > SLOPE_REVIEW_KB_H)

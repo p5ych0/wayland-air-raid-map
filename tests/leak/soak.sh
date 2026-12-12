@@ -17,6 +17,13 @@
 #                      an updater role with no control. Run it alone, with its own output
 #                      folder (the lock is per folder):
 #                        SOAK_OUT_DIR=tests/leak/out/niri tests/leak/soak.sh 3600 niri-updater
+#                      Start it later with a transient user timer; --collect removes a
+#                      failed service, so soak-report.sh sees the missing run:
+#                        systemd-run --user --unit=wayland-air-raid-map-soak-niri --collect \
+#                            --on-calendar='<YYYY-MM-DD HH:MM:SS> UTC' \
+#                            --setenv=SOAK_OUT_DIR="$PWD/tests/leak/out/niri" \
+#                            systemd-inhibit --what=sleep:idle --who=wayland-air-raid-map-soak-niri \
+#                            --why='wayland-air-raid-map niri run' "$PWD/tests/leak/soak.sh" 3600 niri-updater
 # updater: install.sh; the real timer runs the updater every 30 s against NEPTUN.
 # control: the same session without the updater; the sampler sets a picture with the
 # wallpaper program alone. A control with an updater role in its pair
