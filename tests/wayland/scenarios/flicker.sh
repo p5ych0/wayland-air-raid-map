@@ -14,6 +14,7 @@
 #   - each sample is the old color or the new color: no black, empty or background
 #     frame, no other color;
 #   - after the first sample of the new color, no sample of the old color;
+#   - each sample has RGB data: a failed capture fails the update ("capture failed");
 #   - the run exits 0.
 # All updates must pass.
 # The timer is stopped during the scenario; it starts again at the end.
@@ -31,9 +32,11 @@ flicker_sampler() {
     # shellcheck disable=SC2016 # The script is for the inner shell.
     in_session bash -c '
         stop=$1 region=$2
+        # A failed grim gives a line with no RGB data: flicker_judge fails the update.
+        set -o pipefail
         next=$(date +%s%3N)
         while [ ! -e "$stop" ]; do
-            rgb=$(grim -g "$region" -t ppm - | tail -c 3 | od -An -tu1)
+            rgb=$(grim -g "$region" -t ppm - | tail -c 3 | od -An -tu1) || rgb=
             echo "$(date +%s%3N) $rgb"
             next=$((next + 50))
             wait=$((next - $(date +%s%3N)))
@@ -56,6 +59,9 @@ flicker_judge() {
     awk -v red="$flicker_red" -v yellow="$flicker_yellow" -v written="$2" '
         function near(c, k, i) { split(c, k, " "); for (i = 1; i <= 3; i++) if ($(i + 1) - k[i] > 12 || k[i] - $(i + 1) > 12) return 0; return 1 }
         function color() { return near(red) ? "red" : near(yellow) ? "yellow" : "other" }
+        # A line without exactly one RGB value: the capture failed (grim gave no picture).
+        NF == 0 { next }
+        NF != 4 { captures++; if (captures <= 3) bad = bad sprintf(" [capture failed at %d]", $1 - written); next }
         NF == 4 {
             n++
             c = color()
@@ -66,9 +72,9 @@ flicker_judge() {
         }
         END {
             delay = first ? first - written : -1
-            ok = n > 0 && old != "other" && first && delay <= 2000 && !others && !back && last == next_color
-            printf "%s old=%s new=%s samples=%d new_samples=%d delay_ms=%d other=%d back=%d%s\n",
-                ok ? "pass" : "fail", old, next_color, n, news, delay, others, back, bad
+            ok = n > 0 && old != "other" && first && delay <= 2000 && !others && !back && last == next_color && !captures
+            printf "%s old=%s new=%s samples=%d new_samples=%d delay_ms=%d other=%d back=%d capture_failed=%d%s\n",
+                ok ? "pass" : "fail", old, next_color, n, news, delay, others, back, captures, bad
         }' "$1"
 }
 

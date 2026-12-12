@@ -86,7 +86,8 @@ const START = 1797000000;
 // (updater-only: no control) with these options. noControl: no role sway-control.
 // Options of each role: pss: KB added to the PSS, a function of the time in s; cpu: the
 // CPU share of one core of the wallpaper program; cpuAt: the cpu_s text of the sample at
-// the time in s (default: from cpu); pid: the PID, a function of the time in s;
+// the time in s (default: from cpu); pssAt: the pss_kb text of the sample at the time in s
+// (default: from pss); pid: the PID, a function of the time in s;
 // skipSample: true for the times in s that have no sample.
 // Options of the updater role: bad: the indexes of runs that fail; journal: the text of
 // journal.txt (null: no file); changeEvery: a new picture every n runs (default 2);
@@ -111,11 +112,11 @@ function soakFiles({updater = {}, control = {}, info = null, alone = null, noCon
     for (const [name, , , role, period, options] of roles) {
         const {pss = () => 0, cpu = 0.002, pid = () => 4242, bad = [], journal = JOURNAL, changeEvery = 2,
             peak = () => 40 * 1048576, cpuNs = () => 150000000, skipRun = () => false, skipSample = () => false,
-            setEvery = period, badSet = () => false, cpuAt = t => (cpu * t).toFixed(2)} = options;
+            setEvery = period, badSet = () => false, cpuAt = t => (cpu * t).toFixed(2), pssAt = t => 60000 + pss(t)} = options;
         const samples = [], runs = [], sets = [];
         for (let t = 0; t <= covered; t += 60) {
             if (skipSample(t)) continue;
-            samples.push([START + t, t, pid(t), 60000 + pss(t), 40000 + pss(t), 15000, 90000 + pss(t),
+            samples.push([START + t, t, pid(t), pssAt(t), 40000 + pss(t), 15000, 90000 + pss(t),
                 cpuAt(t), 1.2, 3000000, 0]);
         }
         if (role.startsWith('updater')) {
@@ -442,6 +443,58 @@ test('no CPU time, or a CPU time that falls, fails check 5', () => {
     assertEqual(alone.status, 1, 'exit status');
 });
 
+const FIRST_SAMPLE = 'data: sway-updater: the first sample is at most 150 s after the start';
+const FIRST_SAMPLE_CONTROL = 'data: sway-control: the first sample is at most 150 s after the start';
+const FIRST_RUN = 'sway-updater: the first run starts at most 150 s after the start';
+
+test('samples.tsv without its beginning fails the data check, also while the soak runs', () => {
+    // The 1-hour folder with only the samples at 3540 and 3600 s in both roles.
+    const late = {hours: 1, updater: {skipSample: t => t < 3540}, control: {skipSample: t => t < 3540}};
+    const result = soak(late);
+    assertEqual(verdictOf(result, FIRST_SAMPLE), 'FAIL');
+    assertEqual(verdictOf(result, FIRST_SAMPLE_CONTROL), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+    // runs.tsv is complete: the run rule reads the whole file, not only the sampled time.
+    assertEqual(verdictOf(result, FIRST_RUN), 'PASS');
+    const running = soak({...late, done: false});
+    assertEqual(verdictOf(running, FIRST_SAMPLE), 'FAIL');
+    assertEqual(running.status, 1, 'exit status while the soak runs');
+    // The limit is the sample-gap limit (150 s): a first sample at 120 s passes, at 180 s fails.
+    assertEqual(verdictOf(soak({updater: {skipSample: t => t < 120}}), FIRST_SAMPLE), 'PASS');
+    assertEqual(verdictOf(soak({updater: {skipSample: t => t < 180}}), FIRST_SAMPLE), 'FAIL');
+    assertEqual(verdictOf(soak(), FIRST_SAMPLE), 'PASS');
+});
+
+test('runs.tsv without its beginning fails check 4', () => {
+    // The first run at 15 + 10 * 30 = 315 s.
+    const result = soak({updater: {skipRun: n => n < 10}});
+    assertEqual(verdictOf(result, FIRST_RUN), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+    // The first run at 135 s passes; at 165 s it fails.
+    assertEqual(verdictOf(soak({updater: {skipRun: n => n < 4}}), FIRST_RUN), 'PASS');
+    assertEqual(verdictOf(soak({updater: {skipRun: n => n < 5}}), FIRST_RUN), 'FAIL');
+    assertEqual(verdictOf(soak(), FIRST_RUN), 'PASS');
+});
+
+const NO_DAEMON = 'niri-updater: no usable wallpaper-program samples';
+
+test('an updater-only role with no usable wallpaper-program samples fails; in its first 10 minutes it is PENDING', () => {
+    const final = soak({alone: {pssAt: () => ''}});
+    assertEqual(verdictOf(final, NO_DAEMON), 'FAIL');
+    assertEqual(final.status, 1, 'exit status');
+    const running = soak({alone: {pssAt: () => ''}, done: false});
+    assertEqual(verdictOf(running, NO_DAEMON), 'FAIL');
+    assertEqual(running.status, 1, 'exit status while the soak runs');
+    // 9 minutes of samples: PENDING, not FAIL.
+    const early = soak({hours: 0.15, alone: {pssAt: () => ''}, done: false});
+    assertTrue(!early.lines.some(line => line.startsWith(`FAIL: ${NO_DAEMON}`)), early.output);
+    assertTrue(early.lines.some(line => line.startsWith(`PENDING: ${NO_DAEMON}`)), early.output);
+    // 11 minutes: FAIL.
+    const later = soak({hours: 11 / 60, alone: {pssAt: () => ''}, done: false});
+    assertEqual(verdictOf(later, NO_DAEMON), 'FAIL');
+    assertTrue(!soak({alone: {}}).lines.some(line => line.includes(NO_DAEMON)), 'no line with usable samples');
+});
+
 test('an added PSS trend of more than 1 unit per day in the second half is a REVIEW line', () => {
     // Flat until 3 h, then 2,000 KB/h.
     const result = soak({updater: {pss: t => Math.max(0, Math.round(2000 * (t - 3 * 3600) / 3600))}});
@@ -536,6 +589,35 @@ test('soak-report.sh exits 1 for a FAIL line, also while the soak runs', () => {
     const aborted = soakFiles({done: false});
     aborted.aborted = 'soak.sh stopped at 2026-12-12T03:00:00+00:00, exit status 143\n';
     assertEqual(report(aborted).status, 1, 'aborted');
+});
+
+const WATCHER_FAIL = 'soak: 2026-12-12T05:00:00+00:00 FAIL: sway-updater: the machine stopped before the end of its sampler\n';
+
+test('soak-report.sh exits 1 when the watcher of soak.sh failed, from watcher-status or from soak.log', () => {
+    // The watcher found a failure, and the measurements that came pass.
+    const status = soakFiles();
+    status['watcher-status'] = 'fail\n';
+    const fromFile = report(status);
+    assertTrue(fromFile.lines.some(line => line.startsWith('FAIL: soak.sh: the watcher found a failure (watcher-status: fail)')),
+        fromFile.output);
+    assertEqual(fromFile.status, 1, `exit status; output:\n${fromFile.output}`);
+    // An older soak.sh writes no watcher-status: its FAIL lines in soak.log count.
+    const log = soakFiles();
+    log['soak.log'] = `soak: 2026-12-12T03:00:00+00:00 start\n${WATCHER_FAIL}soak: 2026-12-13T03:30:00+00:00 done\n`;
+    const fromLog = report(log);
+    assertTrue(fromLog.lines.some(line => line.startsWith(
+        'FAIL: soak.log: soak: 2026-12-12T05:00:00+00:00 FAIL: sway-updater: the machine stopped before the end of its sampler')),
+    fromLog.output);
+    assertEqual(fromLog.status, 1, `exit status; output:\n${fromLog.output}`);
+    // While the soak runs, too.
+    const running = soakFiles({hours: 24, samplesHours: 3, done: false});
+    running['soak.log'] = WATCHER_FAIL;
+    assertEqual(report(running, {lock: true}).status, 1, 'while the soak runs');
+    // watcher-status ok, and a soak.log with NOTE lines only: no failure.
+    const good = soakFiles();
+    good['watcher-status'] = 'ok\n';
+    good['soak.log'] = 'soak: 2026-12-12T04:00:00+00:00 NOTE: sway-updater: updater run at 04:00:00 UTC: result exit-code, status 1\n';
+    assertEqual(report(good).status, 0, 'watcher-status ok');
 });
 
 test('soak-report.sh exits 2 while the soak runs with no FAIL line', () => {

@@ -21,15 +21,19 @@
 //   hyprpaper-control) is information only: its numbers are printed, not judged, and its
 //   data problems are WARNING lines. An updater-only role (the 1-hour run of another pair)
 //   has no control: it gets the data checks, check 4, the picture-change rule of check 5
-//   (at least 10 changes per hour) and the CPU data rule; the numbers of its wallpaper
+//   (at least 10 changes per hour) and the CPU data rule; with fewer than 2 usable
+//   samples of its wallpaper program, it fails (PENDING in the first 10 minutes while the
+//   soak runs); the numbers of its wallpaper
 //   program are printed, with a REVIEW line for 1 % of one core or more, or a PSS rise
 //   above 1 unit.
 //   The soak is over when the file "done" exists, or with --final. Before that, the
 //   verdicts use the data so far, and the coverage of the planned time is not judged
 //   ("PENDING" lines).
-//   Data (each role): no "aborted" file; no gap between samples above 150 s; at the
+//   Data (each role): no "aborted" file; no gap between samples above 150 s; the first
+//   sample at most 150 s after the start of the role (also while the soak runs); at the
 //   end, the samples cover the planned seconds of the role (90 s slack).
-//   Check 4 (each updater role): no gap between run starts above 90 s (with the gaps
+//   Check 4 (each updater role): the first run of runs.tsv at most 150 s after the start
+//   of the role; no gap between run starts above 90 s (with the gaps
 //   from the first sample to the first run and from the last run to the last sample);
 //   at least 90 % of the runs that 30 s steps allow (one run of slack); at least 90 % of
 //   the runs succeed (result "success" and status 0); MemoryPeak for
@@ -172,6 +176,7 @@ const SLOPE_REVIEW_KB_H = UNIT_KB / 24;  // 1 unit per day
 const SETS_SHARE = 0.1;         // the good control sets against the updater picture changes
 const MIN_CHANGES_PER_H = 10;   // picture changes of the updater per hour
 const MAX_FAILED_SETS = 0.01;   // the share of control sets that fail
+const ALONE_PENDING_S = 600;    // an updater-only role with no daemon sample is PENDING before this
 const MIN_TREND_RUNS = 100;    // while the soak runs, the MemoryPeak trend waits for these runs
 const SERVICE = 'wayland-air-raid-map.service';
 const FAILED = 'wayland-air-raid-map-failed.service';
@@ -215,6 +220,11 @@ function dataChecks(role, final, info) {
         return false;
     }
     warnOrVerdict(info, gap <= MAX_SAMPLE_GAP_S, `data: ${role.name}: no gap between samples above ${MAX_SAMPLE_GAP_S} s (largest ${gap} s)`);
+    // The last sample alone does not show that the samples cover the time: the beginning
+    // of samples.tsv can be missing. Also while the soak runs.
+    const first = role.samples[0].elapsed_s;
+    warnOrVerdict(info, first <= MAX_SAMPLE_GAP_S,
+        `data: ${role.name}: the first sample is at most ${MAX_SAMPLE_GAP_S} s after the start (${first} s)`);
     if (final)
         warnOrVerdict(info, last >= role.planned - EXPECT_SLACK_S, `data: ${role.name}: the samples cover the planned ${role.planned} s (${last} s)`);
     else if (last < role.planned - EXPECT_SLACK_S)
@@ -236,6 +246,11 @@ function runChecks(role, final) {
         verdict(false, `${role.name}: the timer runs the updater`);
         return;
     }
+    // The beginning of runs.tsv: the first run of the file, against the start of the role.
+    const roleStart = role.samples[0].epoch - role.samples[0].elapsed_s;
+    const firstRun = Math.min(...role.runs.filter(r => r.unit === SERVICE).map(r => r.start_epoch)) - roleStart;
+    verdict(firstRun <= MAX_SAMPLE_GAP_S,
+        `${role.name}: the first run starts at most ${MAX_SAMPLE_GAP_S} s after the start (${firstRun} s)`);
     const bad = runs.filter(r => r.result !== 'success' || r.status !== 0);
     const starts = runs.map(r => r.start_epoch);
     const gap = maxGap([from, ...starts, to]);
@@ -458,7 +473,7 @@ function pairChecks(updater, control, final) {
 
 // An updater-only role: the picture changes (the rule of check 5), and the numbers of its
 // wallpaper program, with no control. Check 4 judges the runs.
-function aloneRole(role) {
+function aloneRole(role, final) {
     const lastElapsed = role.samples[role.samples.length - 1].elapsed_s;
     print(`${role.name}: the wallpaper program, with no control (updater-only role)`);
     const toEpoch = role.samples[0].epoch - role.samples[0].elapsed_s + lastElapsed;
@@ -468,7 +483,10 @@ function aloneRole(role) {
         `per hour (${changes} changes, at least ${minChanges} in ${hms(lastElapsed)})`);
     const r = daemonSummary(role, lastElapsed, Math.min(3600, lastElapsed / 10));
     if (!r) {
-        print(`  fewer than 2 samples with ${role.daemon}`);
+        // The wallpaper program can start late: PENDING in the first 10 minutes of the soak.
+        const text = `${role.name}: no usable wallpaper-program samples (fewer than 2 samples with ${role.daemon} and its PSS)`;
+        if (!final && lastElapsed < ALONE_PENDING_S) pendingLine(text);
+        else verdict(false, text);
         return;
     }
     cpuDataVerdict(role, r);
@@ -524,7 +542,7 @@ function soak(dir, forceFinal) {
         print('');
     }
     for (const role of roles.filter(r => r.role === 'updater-only' && ready.get(r.name))) {
-        aloneRole(role);
+        aloneRole(role, final);
         print('');
     }
     for (const updater of roles.filter(r => r.role === 'updater')) {

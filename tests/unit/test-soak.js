@@ -136,6 +136,7 @@ function soakWith(behaviors, {env = {}, signalAfter = null} = {}) {
             removed: lines(read(`${fake}/removed`)).map(name => GLib.path_get_basename(name)),
             poweroff: lines(read(`${fake}/poweroff`)),
             done: read(`${soakDir}/done`), aborted: read(`${soakDir}/aborted`),
+            watcherStatus: read(`${soakDir}/watcher-status`),
             copy: read(`${soakDir}/soak.sh`),
             info: read(`${soakDir}/info.txt`),
             hostLoad: lines(read(`${soakDir}/host-load.tsv`)),
@@ -170,6 +171,7 @@ test('soak.sh starts each role, copies the files of a VM, and stops every machin
     assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
     assertTrue(r.done !== null, 'the file done');
     assertEqual(r.aborted, null, 'the file aborted');
+    assertEqual(r.watcherStatus, 'ok\n', 'the file watcher-status');
     assertEqual(r.removed.sort().join(' '), 'container-sway-control container-sway-updater', 'removed containers');
     assertEqual(r.poweroff.length, 1, 'VM poweroffs');
     assertEqual(r.disks.join(' '), 'false', 'the VM disk is deleted');
@@ -237,6 +239,8 @@ test('the watcher reports a machine that stops before the end of its sampler', (
     for (const role of ['sway-updater', 'hyprland-control'])
         assertTrue(r.log.some(line => line.includes(`FAIL: ${role}: the machine stopped before the end of its sampler`)), r.output);
     assertTrue(r.done !== null, 'the soak ends');
+    // The collector reads the result of the watcher from this file (soak-report.sh).
+    assertEqual(r.watcherStatus, 'fail\n', 'the file watcher-status');
     assertEqual(r.status, 1, 'exit status');
 });
 

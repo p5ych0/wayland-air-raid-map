@@ -14,7 +14,9 @@
 # soak runs they can be up to 5 minutes old.
 # Exit status (with two folders: the more important one, in the order 4, 3, 1, 2, 0):
 #   0  the soak is over ("done"), and no line is FAIL;
-#   1  a line is FAIL (also while the soak runs, and for an aborted soak);
+#   1  a line is FAIL (also while the soak runs, and for an aborted soak). The watcher
+#      of soak.sh counts too: the file watcher-status is "fail", or soak.log has a
+#      "FAIL: " line of soak.sh;
 #   2  no line is FAIL, and the soak runs (PENDING), or the niri run is scheduled;
 #   3  the niri run did not run (see above); or soak.sh does not run, and there is no
 #      "done" and no "aborted" file (for example after SIGKILL or a host reboot): the
@@ -27,9 +29,27 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out=${SOAK_REPORT_OUT:-$here/out}
 NIRI_TIMER=wayland-air-raid-map-soak-niri.timer
 
+# watcher_failed <soak folder>: the result of the watcher of soak.sh. It fails if the
+# file watcher-status is "fail", or if soak.log has a FAIL line of soak.sh (an older
+# soak.sh writes no watcher-status). Prints a FAIL line for each; returns 0 if one exists.
+watcher_failed() {
+    local dir=$1 found=1
+    local -a lines
+    if [ "$(cat "$dir/watcher-status" 2> /dev/null)" = fail ]; then
+        echo "FAIL: soak.sh: the watcher found a failure (watcher-status: fail)"
+        found=0
+    fi
+    mapfile -t lines < <(grep -E '^soak: [^ ]+ FAIL: ' "$dir/soak.log" 2> /dev/null)
+    if [ ${#lines[@]} -gt 0 ]; then
+        printf 'FAIL: soak.log: %s\n' "${lines[@]}"
+        found=0
+    fi
+    return $found
+}
+
 # report <soak folder>: prints the report of one soak; returns the status above.
 report() {
-    local dir=$1 start pid state final=() name seconds first rc
+    local dir=$1 start pid state final=() name seconds first rc fail=0
     [ -f "$dir/info.txt" ] || { echo "soak-report.sh: no info.txt in $dir" >&2; return 4; }
     dir=$(cd "$dir" && pwd -P)
     start=$(sed -n 's/^start \([0-9]*\) .*/\1/p' "$dir/info.txt")
@@ -65,11 +85,13 @@ report() {
     gjs -m "$here/summarize.js" --soak "${final[@]}" "$dir"
     rc=$?
     [ "$state" != stopped ] || echo "FAIL: the soak stopped without an end record"
+    ! watcher_failed "$dir" || fail=1
     case $rc in
         0) ;;
-        1) [ "$state" = stopped ] || return 1 ;;
+        1) fail=1 ;;
         *) return 4 ;;
     esac
+    [ "$fail" -eq 0 ] || [ "$state" = stopped ] || return 1
     case $state in
         stopped) return 3 ;;
         running) return 2 ;;

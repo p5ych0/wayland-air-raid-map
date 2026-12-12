@@ -62,6 +62,7 @@
 #   <role>.machine  "container <name>" or "vm <ssh port> <pid file> <disk>".
 #   <role>/stopped  the time when this script stopped the machine.
 #   aborted         the script stopped before the end (a signal or an error).
+#   watcher-status  "ok", or "fail" if the watcher wrote a FAIL line; written before done.
 #   done            all samplers ended, and the machines are stopped.
 # Exit status 0 if every role ran to the end of its sampler.
 # Variables for tests: SOAK_RUN (run.sh), SOAK_POLL (30), SOAK_COPY (300), SOAK_CHECKPOINT,
@@ -377,6 +378,9 @@ while [ ${#ended[@]} -lt ${#ROLES[@]} ]; do
 done
 checkpoint
 finished=1
+# The result of the watcher for soak-report.sh, before "done": "fail" after a FAIL line
+# above (a machine that stopped early, a sampler with no new sample).
+if [ "$status" -eq 0 ]; then echo ok; else echo fail; fi > "$dir/watcher-status"
 date -Is > "$dir/done"
 log "done; evaluate with: tests/leak/soak-report.sh $dir"
 exit $status
