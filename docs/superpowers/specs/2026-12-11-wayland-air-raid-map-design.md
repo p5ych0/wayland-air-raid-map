@@ -231,6 +231,12 @@ The steps of the GNOME spec, section 5.4, with these changes:
 - **Step 0, new:** find the compositor (section 5.5). If its socket does not
   exist, the session ended: stop the timer and exit with success. The journal
   gets one line, not an error.
+- **Login wait, new:** if no wallpaper program runs and the compositor
+  socket is younger than 20 s (its mtime), the run prints "waiting for the
+  wallpaper program" and exits with success. The first run at login can come
+  before the compositor starts the wallpaper program; the next run (30 s
+  later) tries again, and the failure banner does not start. After 20 s, no
+  wallpaper program is a run error, as before.
 - **Step 7:** the render key covers all monitors.
 - **Step 9:** draw one picture for each enabled monitor.
 - **Step 10:** give each new picture to the wallpaper program (section 5.6).

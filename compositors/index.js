@@ -42,6 +42,20 @@ export function socketLive(path) {
     }
 }
 
+// The age of a socket file in ms, from its mtime (the compositor makes it at start);
+// Infinity if the file cannot be read. nowMs is for tests.
+export function socketAgeMs(path, nowMs = Date.now()) {
+    try {
+        const info = Gio.File.new_for_path(path).query_info('time::modified,time::modified-usec',
+            Gio.FileQueryInfoFlags.NONE, null);
+        const mtimeMs = info.get_attribute_uint64('time::modified') * 1000 +
+            info.get_attribute_uint32('time::modified-usec') / 1000;
+        return nowMs - mtimeMs;
+    } catch (e) {
+        return Infinity;
+    }
+}
+
 // The compositor of this session. The systemd user manager can keep a variable of an
 // earlier session (for example HYPRLAND_INSTANCE_SIGNATURE after a change to Sway, or
 // the SWAYSOCK of a Sway that crashed), so the first compositor whose variable is set

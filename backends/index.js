@@ -77,7 +77,8 @@ export function detectBackend(compositorName, names, disabled = BACKEND_DISABLED
             if (names.has(other))
                 throw new Error(`${other} is not supported. ${useMessage(disabled)}`);
         }
-        throw new Error(noneMessage(disabled));
+        // noProgram: updater/main.js waits for the program at the start of a session.
+        throw Object.assign(new Error(noneMessage(disabled)), {noProgram: true});
     }
     const pair = `${compositorName}/${backend.name}`;
     if (disabled.has(pair))

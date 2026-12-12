@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // One updater run: gjs -m updater/main.js (spec 5.4). The systemd timer starts it.
 // Exit 0: the wallpaper shows the current data, or the last data marked as stale; or
-// the session ended and the timer stops.
+// the session ended and the timer stops; or no wallpaper program runs yet in a session
+// that started less than 20 s ago (the compositor socket mtime).
 // Exit 1: a run error, with one line on stderr; systemd then shows the failure banner.
 // Variables: AIR_RAID_MAP_LABEL_MODE (updated | unchanged; the default comes from the
 // wallpaper program), the compositor variables (HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK,
@@ -12,7 +13,7 @@
 import GLib from 'gi://GLib';
 import System from 'system';
 import {coverWarnings, detectBackend} from '../backends/index.js';
-import {detectCompositor} from '../compositors/index.js';
+import {detectCompositor, socketAgeMs} from '../compositors/index.js';
 import {monotonicMs, realRunner, RUN_BUDGET_MS} from './command.js';
 import {apiBase, createSession} from './net.js';
 import {processNames} from './processes.js';
@@ -23,6 +24,10 @@ const NAME = 'wayland-air-raid-map';
 const TIMER = 'wayland-air-raid-map.timer';
 const NO_COMPOSITOR = 'No supported compositor: HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK and NIRI_SOCKET are not set.';
 const LABEL_MODES = ['updated', 'unchanged'];
+// At login the timer can start the first run before the compositor starts the wallpaper
+// program. While the compositor socket is younger than this, no wallpaper program is not
+// a run error: the next run (30 s later) tries again.
+const LOGIN_WAIT_MS = 20000;
 
 const oneLine = text => String(text).replace(/\s*\n\s*/g, ' ').trim();
 const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
@@ -98,7 +103,13 @@ async function main() {
         // As in runOnce: at logout the compositor and the wallpaper program stop, also
         // before the run starts (the wallpaper program check). An error while the socket
         // is gone is a warning, and the failure banner must not start.
-        if (!sessionEnded(compositor, env)) throw e;
+        if (!sessionEnded(compositor, env)) {
+            if (e?.noProgram && socketAgeMs(compositor.socketPath(env)) < LOGIN_WAIT_MS) {
+                print(`${NAME}: waiting for the wallpaper program: the session started less than ${LOGIN_WAIT_MS / 1000} s ago`);
+                return;
+            }
+            throw e;
+        }
         result = {sessionEnded: true, warnings: [`${messageOf(e)} (the session ended)`]};
     }
     for (const warning of result.warnings) warn(warning);

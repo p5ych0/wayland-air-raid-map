@@ -1122,6 +1122,41 @@ GLib.Dir.open = (path, flags) => {
     assertDeepEqual(calls(dir), ['systemctl --user stop --no-block wayland-air-raid-map.timer']);
 }));
 
+// No wallpaper program runs: a run at login can come before the compositor starts it
+// (the timer starts at once). While the compositor socket is younger than 20 s (mtime),
+// the run waits for the next one: exit 0, no failure banner. After that, exit 1.
+// A module before main.js makes the scan of /proc read an empty folder.
+async function runMainWithoutPrograms(dir, env) {
+    GLib.mkdir_with_parents(`${dir}/proc`, 0o700);
+    GLib.file_set_contents(`${dir}/noproc.js`, `import GLib from 'gi://GLib';
+const open = GLib.Dir.open;
+GLib.Dir.open = (path, flags) => open(path === '/proc' ? ${JSON.stringify(`${dir}/proc`)} : path, flags);
+`);
+    GLib.file_set_contents(`${dir}/main-noproc.js`, `import './noproc.js';\nimport ${JSON.stringify(MAIN)};\n`);
+    return spawn([GJS, '-m', `${dir}/main-noproc.js`], env);
+}
+
+function setMtime(path, seconds) {
+    const info = new Gio.FileInfo();
+    info.set_attribute_uint64('time::modified', seconds);
+    Gio.File.new_for_path(path).set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, null);
+}
+
+test('main waits for the wallpaper program while the session is new', () => withRun(async ({dir}) => {
+    const env = mainEnv(dir, null);
+    const result = await runMainWithoutPrograms(dir, env);
+    assertDeepEqual(result, {status: 0, stdout: 'wayland-air-raid-map: waiting for the wallpaper program: the session started less than 20 s ago\n', stderr: ''});
+    assertDeepEqual(calls(dir), []);
+}));
+
+test('main exits 1 when no wallpaper program runs 20 s after the session start', () => withRun(async ({dir}) => {
+    const env = mainEnv(dir, null);
+    setMtime(env.SWAYSOCK, Math.floor(Date.now() / 1000) - 21);
+    const result = await runMainWithoutPrograms(dir, env);
+    assertEqual(result.status, 1);
+    assertTrue(/^wayland-air-raid-map: No supported wallpaper program runs\./.test(result.stderr), result.stderr);
+}));
+
 test('main exits 1 when the compositor socket variable is missing', () => withRun(async ({dir}) => {
     const env = {...mainEnv(dir, null), SWAYSOCK: null, HYPRLAND_INSTANCE_SIGNATURE: 'abc', XDG_RUNTIME_DIR: null};
     const result = await runMain(env);
