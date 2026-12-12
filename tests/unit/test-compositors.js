@@ -177,6 +177,13 @@ test('sway: captured from headless Sway 1.12 (rotated, fractional, disabled)', (
     assertDeepEqual(sway.parse(fixture('sway-captured.json')), [
         {name: 'HEADLESS-1', width: 1440, height: 2560, scale: 1.25},
         {name: 'HEADLESS-2', width: 1920, height: 1200, scale: 1.5}]));
+test('hyprland: captured from Hyprland 0.57.2 in a QEMU VM (rotated, fractional, disabled)', () =>
+    assertDeepEqual(hyprland.parse(fixture('hyprland-captured.json')), [
+        {name: 'Virtual-1', width: 1200, height: 1920, scale: 1.25},
+        {name: 'HEADLESS-2', width: 3840, height: 2160, scale: 2}]));
+test('niri: captured from niri 26.04 nested in headless Sway (winit, scale 2, Flipped180)', () =>
+    assertDeepEqual(niri.parse(fixture('niri-captured.json')), [
+        {name: 'winit', width: 3840, height: 2160, scale: 2}]));
 test('sway: transform 180 does not swap; flipped-90 and flipped-270 swap', () => {
     const at = t => sway.parse(JSON.stringify([{name: 'A', active: true, scale: 1, transform: t,
         current_mode: {width: 1920, height: 1080}}]))[0];

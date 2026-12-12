@@ -1,5 +1,6 @@
-# Arch Linux with systemd as PID 1, headless Sway, awww and grim, for
-# tests/wayland/run.sh (plan Task 11). Adapted from the systemd Containerfiles of
+# Arch Linux with systemd as PID 1, headless Sway, niri, awww and grim, for
+# tests/wayland/run.sh (plan Tasks 11 and 12). niri runs nested in the headless Sway,
+# as a Wayland client (winit backend). Adapted from the systemd Containerfiles of
 # gnome-air-raid-map 0.1.1 (tests/gnome/Containerfile.*-systemd).
 # - gjs libsoup3 pango cairo: the updater (updater/deps.js, Arch family).
 # - gdk-pixbuf2: tests/lib/pixels.js reads the screenshots.
@@ -13,7 +14,7 @@
 # file for each user, which "journalctl --user" reads.
 FROM docker.io/library/archlinux:latest
 RUN pacman -Syu --noconfirm --needed \
-      sway awww grim gjs libsoup3 pango cairo mesa gdk-pixbuf2 ttf-dejavu \
+      sway niri awww grim gjs libsoup3 pango cairo mesa gdk-pixbuf2 ttf-dejavu \
       waybar procps-ng \
     && rm -rf /var/cache/pacman/pkg/* \
     && setcap -r /usr/bin/sway

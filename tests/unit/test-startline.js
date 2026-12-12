@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import GLib from 'gi://GLib';
 import {test, run, assertDeepEqual, assertEqual} from '../lib/assert.js';
 import {fakeRunner} from '../lib/fake-runner.js';
 import {startLine} from '../../updater/startline.js';
@@ -168,6 +169,15 @@ test('cli startline hyprland reads version, XDG_CONFIG_HOME, and config text', a
     ], {readFile: p => { read.push(p); return `exec-once = ${CMD}\n`; }}));
     assertDeepEqual(out(r), {needed: true, marker: MARKER.hash, file: '/cfg/hypr/hyprland.conf', line: `exec-once = ${CMD}`, present: true});
     assertDeepEqual(read, ['/cfg/hypr/hyprland.conf']);
+});
+const capturedVersion = new TextDecoder().decode(GLib.file_get_contents(GLib.build_filenamev([
+    GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]), 'fixtures', 'hyprctl-version.json']))[1]);
+test('cli startline hyprland: hyprctl version -j of Hyprland 0.57.2 means lua', async () => {
+    const r = await runCli(['startline'], opts({HYPRLAND_INSTANCE_SIGNATURE: 'x', HOME}, [
+        [/is-active/, {status: 3}], [/show-environment/, {}], [/hyprctl version -j/, {stdout: capturedVersion}],
+    ]));
+    assertEqual(out(r).file, `${HOME}/.config/hypr/hyprland.lua`);
+    assertEqual(out(r).line, `hl.on("hyprland.start", function() hl.exec_cmd("${CMD}") end)`);
 });
 test('cli startline hyprland: failed hyprctl means lua', async () => {
     const r = await runCli(['startline'], opts({HYPRLAND_INSTANCE_SIGNATURE: 'x', HOME}, [

@@ -15,10 +15,25 @@
 //                                    does not touch an edge of the picture, and the
 //                                    center of its bounding box is within 2 px of the
 //                                    center of the map area; prints one "#" line
+//   banner <screen.png>           -> exit 0 if the screenshot shows the failure banner of
+//                                    spec 5.7: the edges are the background color #0e1722,
+//                                    and the title color #f2c879 is in the middle; prints
+//                                    one "#" line
 //   state <state.json> <key...>   -> the JSON of the value at the key path (null if none)
-//   outputs <get_outputs.json>    -> "<name> <W>x<H>@<scale> <x> <y>" for each active output
+//   picture <state.json> <output> -> the picture file of the output in the state of the last
+//                                    run: pictures[<W>x<H>@<scale>] of the monitor with that
+//                                    name; nothing (exit 1) if there is none
+//   outputs <compositor> <outputs.json>
+//                                 -> "<name> <W>x<H>@<scale> <x> <y>" for each active output,
+//                                    sorted by name. The JSON: `swaymsg -r -t get_outputs`,
+//                                    `hyprctl -j monitors` or `niri msg --json outputs`
 //   bar-zone <outputs.json> <workspaces.json>
-//                                 -> "<name> <rows>": the logical rows of a top bar zone
+//                                 -> "<name> <rows>": the logical rows of a top bar zone (Sway)
+//   reserved-top <monitors.json>  -> "<name> <rows>": the logical rows that Hyprland
+//                                    reserves at the top of each monitor (a bar)
+//   band-height <picture.png> <screen.png>
+//                                 -> "<rows>": the rows at the top of the screenshot that do
+//                                    not show the picture (a bar covers them)
 import GdkPixbuf from 'gi://GdkPixbuf';
 import GLib from 'gi://GLib';
 import System from 'system';
@@ -128,14 +143,61 @@ case 'fill-box': {
     break;
 }
 case 'outputs': {
-    // From `swaymsg -r -t get_outputs`: one line for each active output, with the size
-    // that compositors/sway.js gives (physical, after rotation):
-    // "<name> <width>x<height>@<scale> <logical x> <logical y>".
-    for (const o of readJson(args[0]).filter(o => o.active && o.current_mode)) {
-        const swap = ['90', '270', 'flipped-90', 'flipped-270'].includes(o.transform);
-        const {width, height} = o.current_mode;
-        print(`${o.name} ${swap ? height : width}x${swap ? width : height}@${o.scale} ${o.rect.x} ${o.rect.y}`);
+    // One line for each active output, with the size that compositors/*.js gives
+    // (physical, after rotation): "<name> <width>x<height>@<scale> <logical x> <logical y>".
+    // The code is separate from compositors/*.js, so that the test does not check the
+    // parsers with themselves.
+    const data = readJson(args[1]);
+    let list;
+    switch (args[0]) {
+    case 'sway':
+        list = data.filter(o => o.active && o.current_mode).map(o => {
+            const swap = ['90', '270', 'flipped-90', 'flipped-270'].includes(o.transform);
+            const {width, height} = o.current_mode;
+            return [o.name, swap ? height : width, swap ? width : height, o.scale, o.rect.x, o.rect.y];
+        });
+        break;
+    case 'hyprland':
+        // width and height: the mode, before the transform (0-7; odd values turn by 90°).
+        list = data.filter(m => !m.disabled).map(m => {
+            const swap = m.transform % 2 === 1;
+            return [m.name, swap ? m.height : m.width, swap ? m.width : m.height, m.scale, m.x, m.y];
+        });
+        break;
+    case 'niri':
+        list = Object.values(data).filter(o => o.logical && o.current_mode !== null).map(o => {
+            const swap = ['90', '270', 'Flipped90', 'Flipped270'].includes(o.logical.transform);
+            const {width, height} = o.modes[o.current_mode];
+            return [o.name, swap ? height : width, swap ? width : height, o.logical.scale, o.logical.x, o.logical.y];
+        });
+        break;
+    default:
+        throw new Error(`unknown compositor: ${args[0]}`);
     }
+    list.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    for (const [name, width, height, scale, x, y] of list)
+        print(`${name} ${width}x${height}@${scale} ${x} ${y}`);
+    break;
+}
+case 'reserved-top': {
+    // hyprctl -j monitors: "reserved" is [left, top, right, bottom] in logical pixels.
+    for (const m of readJson(args[0]).filter(m => !m.disabled))
+        print(`${m.name} ${Array.isArray(m.reserved) ? m.reserved[1] : 0}`);
+    break;
+}
+case 'band-height': {
+    // The first row from the top in which every 8th pixel of the screenshot is within 12 of
+    // the picture. The two files must have the same size.
+    const [pw, ph] = size(args[0]), [sw, sh] = size(args[1]);
+    if (pw !== sw || ph !== sh) throw new Error(`the sizes differ: ${pw}x${ph} and ${sw}x${sh}`);
+    const picture = pixelReaderFromPath(args[0]), screen = pixelReaderFromPath(args[1]);
+    let y = 0;
+    for (; y < sh; y++) {
+        let same = true;
+        for (let x = 0; x < sw && same; x += 8) same = near(picture(x, y), screen(x, y), 12);
+        if (same) break;
+    }
+    print(String(y));
     break;
 }
 case 'bar-zone': {
@@ -148,6 +210,37 @@ case 'bar-zone': {
     }
     break;
 }
+case 'banner': {
+    // Points on the edges (2 px in) and the title text of updater/banner.js in the middle
+    // 1200x360 box.
+    const [width, height] = size(args[0]);
+    const at = pixelReaderFromPath(args[0]);
+    const edges = [];
+    for (const fx of [0, 0.25, 0.5, 0.75, 1]) {
+        for (const fy of [0, 1]) edges.push([Math.round(fx * (width - 5)) + 2, fy ? height - 3 : 2]);
+        edges.push([fx ? width - 3 : 2, Math.round(fx * (height - 5)) + 2]);
+    }
+    const bad = edges.filter(([x, y]) => !near(at(x, y), BACKGROUND, 12));
+    let title = 0;
+    const left = Math.max(0, Math.floor(width / 2 - 600)), top = Math.max(0, Math.floor(height / 2 - 180));
+    for (let y = top; y < Math.min(height, top + 360); y += 2) {
+        for (let x = left; x < Math.min(width, left + 1200); x += 2)
+            if (near(at(x, y), [0xf2, 0xc8, 0x79], 12)) title++;
+    }
+    const first = bad.length ? `; first: (${bad[0]}) is [${at(...bad[0])}]` : '';
+    print(`# ${width}x${height}: ${edges.length - bad.length}/${edges.length} edge points are the background${first}; ` +
+        `${title} title pixels in the middle`);
+    if (bad.length || title < 50) status = 1;
+    break;
+}
+case 'picture': {
+    const state = readJson(args[0]);
+    const monitor = (state.monitors ?? []).find(m => m.name === args[1]);
+    const path = monitor && state.pictures?.[`${monitor.width}x${monitor.height}@${monitor.scale}`];
+    if (typeof path === 'string') print(path);
+    else status = 1;
+    break;
+}
 case 'state': {
     // The value at a key path, for example "wanted HEADLESS-1".
     let value = readJson(args[0]);
@@ -156,7 +249,7 @@ case 'state': {
     break;
 }
 default:
-    printerr('usage: probe.js size|pixel|point|clear-band|drawn-band|fill-box|state|outputs|bar-zone ...');
+    printerr('usage: probe.js size|pixel|point|clear-band|drawn-band|fill-box|state|outputs|bar-zone|reserved-top|band-height|banner|picture ...');
     status = 2;
 }
 System.exit(status);

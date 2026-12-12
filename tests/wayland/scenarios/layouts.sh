@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # shellcheck shell=bash
 # Scenario: the five monitor layouts of the GNOME spec, section 5.6 (spec 7.3), and
-# the status bar rule of spec 6. Sourced by session-sway.sh.
-# For each layout: swaymsg sets the outputs (create_output for HEADLESS-2; mode,
-# scale, transform, position), one run of the service starts, and for each output:
+# the status bar rule of spec 6. Sourced by session-lib.sh.
+# For each layout: the compositor sets the outputs (layout_set of the session script:
+# mode, scale, transform, position), one run of the service starts, and for each output:
 # the picture has the physical size of the output, awww shows it, and the screenshot
 # (grim -o) shows it 1:1 (compare.js). So each output shows one whole map, centered,
 # not cut, not stretched. A direct check too: the bounding box of the red fill of the
@@ -13,53 +13,41 @@
 # ("text stays inside the margins, and right of the Ubuntu Dock") covers it, for
 # 1920x1080@1, 3840x2160@2, 2560x1080@1 and 1080x1920@1.
 # Then a default Waybar (the config of the package) starts at the top of each output.
-# For each output: the bar takes a zone at the top, the bar is drawn there, the
+# The zone of the bar comes from the compositor (bar_zone of the session script). For
+# each output: the bar takes a zone at the top, the bar is drawn there, the
 # picture has no text and no map in the rows under the bar (only the background
 # color), and below the bar the screenshot shows the picture.
 # The timer is stopped during the scenario, so that only the runs of the scenario
 # change the screen. It starts again at the end.
-# Layouts:
-#   1  HEADLESS-1 1920x1080 scale 1
-#   2  HEADLESS-1 3840x2160 scale 2
-#   3  HEADLESS-1 1920x1080 scale 1, transform 90 (portrait)
-#   4  HEADLESS-1 1920x1080 and HEADLESS-2 2560x1080, both scale 1
-#   5  HEADLESS-1 1920x1080 scale 1 and HEADLESS-2 3840x2160 scale 2
+# Layouts (OUTPUT1 and OUTPUT2 of the session script):
+#   1  OUTPUT1 1920x1080 scale 1
+#   2  OUTPUT1 3840x2160 scale 2
+#   3  OUTPUT1 1920x1080 scale 1, transform 90 (portrait)
+#   4  OUTPUT1 1920x1080 and OUTPUT2 2560x1080, both scale 1
+#   5  OUTPUT1 1920x1080 scale 1 and OUTPUT2 3840x2160 scale 2
+# A session script can skip a layout that its test machine cannot make (layout_skip):
+# the check is then "ok ... # SKIP <reason>".
 # WAYLAND_TEST_LAYOUTS: the layouts to run (default "1 2 3 4 5").
-# Files: layout-<n>-outputs.json, layout-<n>-<output>-picture.png,
+# Files: layout-<n>-outputs.json (the JSON of the compositor), layout-<n>-outputs.txt, layout-<n>-<output>-picture.png,
 # layout-<n>-<output>.png (screenshot), layout-<n>-<output>-bar.png (with Waybar).
-
-layouts_set() {
-    local h1='output HEADLESS-1 enable pos 0 0 transform normal'
-    case $1 in
-        1) swaymsg_ "$h1 mode 1920x1080 scale 1; output HEADLESS-2 disable" ;;
-        2) swaymsg_ "$h1 mode 3840x2160 scale 2; output HEADLESS-2 disable" ;;
-        3) swaymsg_ "$h1 mode 1920x1080 scale 1 transform 90; output HEADLESS-2 disable" ;;
-        4) swaymsg_ "$h1 mode 1920x1080 scale 1; output HEADLESS-2 enable mode 2560x1080 scale 1 transform normal pos 1920 0" ;;
-        5) swaymsg_ "$h1 mode 1920x1080 scale 1; output HEADLESS-2 enable mode 3840x2160 scale 2 transform normal pos 1920 0" ;;
-        *) return 1 ;;
-    esac > /dev/null
-}
 
 # The outputs that each layout must give: "<name> <W>x<H>@<scale>", physical pixels.
 layouts_expected() {
     case $1 in
-        1) echo 'HEADLESS-1 1920x1080@1' ;;
-        2) echo 'HEADLESS-1 3840x2160@2' ;;
-        3) echo 'HEADLESS-1 1080x1920@1' ;;
-        4) printf '%s\n' 'HEADLESS-1 1920x1080@1' 'HEADLESS-2 2560x1080@1' ;;
-        5) printf '%s\n' 'HEADLESS-1 1920x1080@1' 'HEADLESS-2 3840x2160@2' ;;
-    esac
-}
-
-layouts_outputs() {
-    in_session swaymsg -r -t get_outputs > "$OUT/layout-$1-outputs.json" &&
-        gjs -m "$HERE/probe.js" outputs "$OUT/layout-$1-outputs.json" > "$OUT/layout-$1-outputs.txt"
+        1) echo "$OUTPUT1 1920x1080@1" ;;
+        2) echo "$OUTPUT1 3840x2160@2" ;;
+        3) echo "$OUTPUT1 1080x1920@1" ;;
+        4) printf '%s\n' "$OUTPUT1 1920x1080@1" "$OUTPUT2 2560x1080@1" ;;
+        5) printf '%s\n' "$OUTPUT1 1920x1080@1" "$OUTPUT2 3840x2160@2" ;;
+    esac | sort
 }
 
 layouts_has_outputs() {
     local got
-    got=$(cut -d' ' -f1,2 "$OUT/layout-$1-outputs.txt")
-    echo "#   Sway outputs: $(tr '\n' ',' <<< "$got")"
+    compositor_outputs > "$OUT/layout-$1-outputs.txt" || return 1
+    cp "$OUT/outputs.json" "$OUT/layout-$1-outputs.json"
+    got=$(cat "$OUT/layout-$1-outputs.txt")
+    echo "#   $COMPOSITOR_TITLE outputs: $(tr '\n' ',' <<< "$got")"
     [ "$got" = "$(layouts_expected "$1")" ]
 }
 
@@ -68,24 +56,16 @@ layouts_run() {
 }
 
 # layouts_picture <n> <output> <WxH>: the picture of the output has its physical
-# size, and awww shows it.
+# size, and the wallpaper program shows it.
 layouts_picture() {
-    local picture size
-    picture=$(state_value wanted "$2" | tr -d '"')
+    local picture size now
+    picture=$(picture_of "$2")
     [ -n "$picture" ] && [ "$picture" != null ] && [ -f "$picture" ] || { echo "#   no picture for $2"; return 1; }
     cp "$picture" "$OUT/layout-$1-$2-picture.png"
     size=$(gjs -m "$HERE/probe.js" size "$OUT/layout-$1-$2-picture.png" | tr ' ' x)
-    echo "#   $2: picture $(basename "$picture") $size, awww shows $(basename "$(shown "$2")")"
-    [ "$size" = "$3" ] && [ "$(shown "$2")" = "$picture" ]
-}
-
-# layouts_awww <n>: waits until awww-daemon has the outputs of layout n, with their
-# sizes and scales. awww query gives the logical size (after rotation): physical size /
-# scale.
-layouts_awww() {
-    local lines=()
-    mapfile -t lines < <(layouts_expected "$1" | awk '{ split($2, a, /[x@]/); printf "%s %dx%d@%g\n", $1, a[1] / a[3], a[2] / a[3], a[3] }')
-    wait_awww "${lines[@]}"
+    now=$(shown "$2")
+    echo "#   $2: picture $(basename "$picture") $size, $BACKEND shows $(basename "$now")"
+    [ "$size" = "$3" ] && [ "$now" = "$picture" ]
 }
 
 # layouts_bar_drawn <name> <rows> <file>: waits until a screenshot shows the first
@@ -107,9 +87,7 @@ layouts_bar_drawn() {
 layouts_bar_zone() {
     local i
     for ((i = 0; i < 40; i++)); do
-        in_session swaymsg -r -t get_outputs > "$OUT/bar-outputs.json"
-        in_session swaymsg -r -t get_workspaces > "$OUT/bar-workspaces.json"
-        layouts_zone=$(gjs -m "$HERE/probe.js" bar-zone "$OUT/bar-outputs.json" "$OUT/bar-workspaces.json")
+        layouts_zone=$(bar_zone "$1")
         [ -n "$layouts_zone" ] && ! grep -q ' 0$' <<< "$layouts_zone" && return 0
         sleep 0.25
     done
@@ -128,8 +106,8 @@ layouts_no_bar() {
 
 layouts_bar() {
     local n=$1 name size scale rows line
-    in_session swaymsg exec waybar > /dev/null
-    check "layout $n: Waybar takes a zone at the top of each output" layouts_bar_zone || return 1
+    compositor_exec waybar
+    check "layout $n: Waybar takes a zone at the top of each output" layouts_bar_zone "$n" || return 1
     while read -r -u 3 name size _; do
         scale=${size#*@}
         line=$(grep "^$name " <<< "$layouts_zone")
@@ -147,14 +125,19 @@ layouts_bar() {
 }
 
 layouts_one() {
-    local n=$1 name size
-    check "layout $n: swaymsg sets the outputs" layouts_set "$n" || return
-    check "layout $n: awww-daemon has the new outputs and sizes (10 s)" layouts_awww "$n" || return
-    layouts_outputs "$n" || { check "layout $n: swaymsg get_outputs" false; return; }
-    check "layout $n: Sway has the outputs $(layouts_expected "$n" | tr '\n' ' ')" layouts_has_outputs "$n" || return
+    local n=$1 name size reason
+    if reason=$(layout_skip "$n"); then
+        skip "layout $n" "$reason"
+        return
+    fi
+    check "layout $n: $COMPOSITOR_TITLE sets the outputs" layout_set "$n" || return
+    mapfile -t layouts_lines < <(layouts_expected "$n")
+    check "layout $n: $COMPOSITOR_TITLE and $BACKEND have the new outputs and sizes (10 s)" \
+        wait_outputs "${layouts_lines[@]}" || return
+    check "layout $n: $COMPOSITOR_TITLE has the outputs $(layouts_expected "$n" | tr '\n' ' ')" layouts_has_outputs "$n" || return
     check "layout $n: one run of the service exits 0" layouts_run || return
     while read -r -u 3 name size _; do
-        check "layout $n: $name: the picture is $size and awww shows it" layouts_picture "$n" "$name" "${size%@*}" || continue
+        check "layout $n: $name: the picture is $size and $BACKEND shows it" layouts_picture "$n" "$name" "${size%@*}" || continue
         check "layout $n: grim -o $name" screenshot "$name" "$OUT/layout-$n-$name.png" || continue
         check "layout $n: $name: the screenshot shows the whole picture 1:1 (compare.js)" \
             indented gjs -m "$HERE/compare.js" "$OUT/layout-$n-$name-picture.png" "$OUT/layout-$n-$name.png"
@@ -167,14 +150,11 @@ layouts_one() {
 check "the program is installed" ensure_installed
 user_systemctl stop "$TIMER"
 check "no run of the service is active (30 s)" wait_idle
-# HEADLESS-2 for the layouts with two outputs. Sway creates HEADLESS-1 at start.
-if ! in_session swaymsg -r -t get_outputs | grep -q '"name": "HEADLESS-2"'; then
-    swaymsg_ create_output > /dev/null
-fi
 for layouts_n in ${WAYLAND_TEST_LAYOUTS:-1 2 3 4 5}; do
     layouts_one "$layouts_n"
 done
 # Back to layout 1 for the next scenarios.
-layouts_set 1
-check "layout 1 again: awww-daemon has the output and its size (10 s)" layouts_awww 1
+layout_set 1
+check "layout 1 again: $COMPOSITOR_TITLE and $BACKEND have the output and its size (10 s)" \
+    wait_outputs "$OUTPUT1 1920x1080@1"
 user_systemctl start "$TIMER"

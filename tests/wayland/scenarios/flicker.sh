@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # shellcheck shell=bash
-# Scenario: flicker (spec 5.6, "Risk: flicker"; spec 7.3). Sourced by session-sway.sh.
-# FLICKER_RUNS forced updates (default 100) on one 1920x1080 output, with
+# Scenario: flicker (spec 5.6, "Risk: flicker"; spec 7.3). Sourced by session-lib.sh.
+# FLICKER_RUNS forced updates (default 100) on one 1920x1080 output (OUTPUT1), with
 # AIR_RAID_MAP_LABEL_MODE=updated. The fixture server sends a red and a yellow alert
 # in turn, so each run draws the square of the map in the other color.
 # During each update, a sampler takes a 1x1 screenshot (grim -g) of a point inside
@@ -9,7 +9,8 @@
 # sample, which must come within 5 s) until 1 s after the run ends.
 # Pass criteria of spec 5.6, for each update:
 #   - the new color appears within 2 s after the updater wrote the picture (the time
-#     of the picture file);
+#     of the picture file that the state names after the run: awww keeps one file
+#     name, hyprpaper gets a new file at each update);
 #   - each sample is the old color or the new color: no black, empty or background
 #     frame, no other color;
 #   - after the first sample of the new color, no sample of the old color;
@@ -23,7 +24,6 @@ flicker_n=${FLICKER_RUNS:-100}
 flicker_red='207 70 85'
 flicker_yellow='198 146 53'
 flicker_dir=/tmp/flicker
-flicker_picture=$RUNDIR/picture-1920x1080@1.png
 flicker_last=0
 
 # flicker_sampler <file> <stop file> <x> <y>: runs in the session until the stop file exists.
@@ -73,7 +73,7 @@ flicker_judge() {
 }
 
 flicker_update() {
-    local i=$1 samples=$flicker_dir/$1.txt stop=$flicker_dir/$1.stop pid code=0 written verdict started
+    local i=$1 samples=$flicker_dir/$1.txt stop=$flicker_dir/$1.stop pid code=0 written verdict started picture
     flicker_sampler "$samples" "$stop" "${flicker_point% *}" "${flicker_point#* }" &
     pid=$!
     if ! flicker_first_sample "$samples"; then
@@ -89,7 +89,8 @@ flicker_update() {
     started=$(date +%s%3N)
     flicker_last=$started
     force_run > /dev/null || code=$?
-    written=$(stat -c %.3Y "$flicker_picture" 2> /dev/null | tr -d .)
+    picture=$(picture_of "$OUTPUT1")
+    written=$(stat -c %.3Y "$picture" 2> /dev/null | tr -d .)
     sleep 1
     as_user_bare touch "$stop"
     wait "$pid"
@@ -117,8 +118,8 @@ flicker_all() {
 }
 
 flicker_setup() {
-    swaymsg_ 'output HEADLESS-1 enable pos 0 0 transform normal mode 1920x1080 scale 1; output HEADLESS-2 disable' > /dev/null || return 1
-    wait_awww 'HEADLESS-1 1920x1080@1' || return 1
+    layout_set 1 || return 1
+    wait_outputs "$OUTPUT1 1920x1080@1" || return 1
     user_systemctl set-environment AIR_RAID_MAP_LABEL_MODE=updated || return 1
     fixture flip || return 1
     rm -rf "$flicker_dir" "$OUT/flicker-samples"

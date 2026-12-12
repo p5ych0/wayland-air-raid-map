@@ -3,3 +3,4 @@
 /tests/leak/.cache/
 .worktrees/
 /tests/wayland/out/
+/tests/wayland/.cache/
