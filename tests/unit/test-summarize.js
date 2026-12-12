@@ -187,6 +187,59 @@ test('a plateau after the first half passes the rise rule', () => {
     assertEqual(verdictOf(result, RISE), 'PASS');
 });
 
+// The shm buffer of awww-daemon in one sample during `awww img` (the Hyprland updater of
+// the 24-hour soak: 12,154 KB of shmem in 1 of about 940 samples).
+const SPIKE = 12154;
+const RAW = 'INFO: sway-updater: the largest single PSS KB of the halves';
+
+test('a picture buffer in one sample of the second half passes the rise rule, and an INFO line shows it', () => {
+    const result = soak({updater: {pss: t => (t === 10800 ? SPIKE : 0)}});
+    assertEqual(verdictOf(result, RISE), 'PASS');
+    assertTrue(result.output.includes('added rise 0 KB'), `the added rise in:\n${result.output}`);
+    const line = result.lines.find(l => l.startsWith(RAW));
+    assertTrue(line !== undefined, result.output);
+    assertTrue(line.includes('sway-updater 60000 -> 72154 (+12154)') && line.includes('sway-control 60000 -> 60000 (+0)'), line);
+    assertEqual(result.status, 0, 'exit status');
+});
+
+test('a picture buffer in the last 2 consecutive samples fails the rise rule', () => {
+    const result = soak({updater: {pss: t => (t >= 14340 ? SPIKE : 0)}});
+    assertEqual(verdictOf(result, RISE), 'FAIL');
+    assertTrue(result.output.includes(`added rise ${SPIKE} KB`), `the added rise in:\n${result.output}`);
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('a step rise in the second half fails the rise rule', () => {
+    const result = soak({updater: {pss: t => (t >= 10800 ? 2 * UNIT : 0)}});
+    assertEqual(verdictOf(result, RISE), 'FAIL');
+    assertTrue(result.output.includes(`added rise ${2 * UNIT} KB`), `the added rise in:\n${result.output}`);
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('a picture buffer in one sample of the control does not excuse a step rise of the updater', () => {
+    const result = soak({updater: {pss: t => (t >= 10800 ? Math.round(1.2 * UNIT) : 0)},
+        control: {pss: t => (t === 10800 ? SPIKE : 0)}});
+    assertEqual(verdictOf(result, RISE), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('with 2 samples or fewer in a half, the rise rule uses the largest single value', () => {
+    // 4 minutes: 2 samples in each half after the warm-up (60 s and 120 s; 180 s and 240 s).
+    const result = soak({hours: 4 / 60, updater: {pss: t => (t === 240 ? SPIKE : 0)}});
+    assertEqual(verdictOf(result, RISE), 'FAIL');
+    assertTrue(result.output.includes(`added rise ${SPIKE} KB`), `the added rise in:\n${result.output}`);
+});
+
+test('a picture buffer in one sample is no PSS REVIEW line of an updater-only role and no rise of an information role', () => {
+    const spike = t => (t === 10800 ? SPIKE : 0);
+    const result = soak({alone: {pss: spike}, info: {pss: spike}});
+    assertTrue(!result.lines.some(line => line.startsWith('REVIEW: niri-updater: awww-daemon PSS rises')), result.output);
+    assertTrue(result.lines.some(line => line.startsWith('INFO: niri-updater: awww-daemon PSS rise 0 KB')), result.output);
+    assertTrue(result.lines.some(line => line.startsWith('INFO: hyprpaper-control: hyprpaper PSS rise 0 KB')), result.output);
+    const step = soak({alone: {pss: t => (t >= 10800 ? 2 * UNIT : 0)}});
+    assertTrue(step.lines.some(line => line.startsWith('REVIEW: niri-updater: awww-daemon PSS rises')), step.output);
+});
+
 test('1 % of one core or more fails check 5', () => {
     const result = soak({updater: {cpu: 0.012}});
     assertEqual(verdictOf(result, CPU), 'FAIL');
