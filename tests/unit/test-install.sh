@@ -91,7 +91,16 @@ echo "systemctl $*" >> "$FAKE/log"
 case " $* " in
     *" is-active --quiet wayland-air-raid-map.timer "*) [ -e "$FAKE/timer.active" ] ;;
     *" is-active "*) exit 3 ;;
-    *" daemon-reload "*) [ ! -e "$FAKE/reload.fail" ] ;;
+    *" daemon-reload "*)
+        # NESTED_INSTALL: run that install.sh once from here, while the caller holds
+        # its lock. Its status goes to nested.code.
+        if [ -n "${NESTED_INSTALL:-}" ] && [ ! -e "$FAKE/nested.started" ]; then
+            : > "$FAKE/nested.started"
+            code=0
+            bash "$NESTED_INSTALL" > "$FAKE/nested.out" 2>&1 || code=$?
+            echo "$code" > "$FAKE/nested.code"
+        fi
+        [ ! -e "$FAKE/reload.fail" ] ;;
     *" start wayland-air-raid-map.timer "*) [ ! -e "$FAKE/start.fail" ] ;;
     *" show-environment "*)
         [ ! -e "$FAKE/no-systemd" ] || exit 1
@@ -447,18 +456,30 @@ check 'a path with a placeholder name: the failure unit keeps it' \
     "$(grep '^ExecStart=' "$units/wayland-air-raid-map-failed.service")"
 
 # A template placeholder that install.sh does not know stops the install.
-new_case unknown-placeholder
-mkdir -p "$c/src"
-cp -R "$root"/install.sh "$root"/start.sh.in "$root"/failed.sh "$root"/LICENSE "$root"/systemd \
-    "$root"/core "$root"/updater "$root"/compositors "$root"/backends "$c/src/"
-echo 'Environment="X=@NEW_VALUE@"' >> "$c/src/systemd/wayland-air-raid-map.service.in"
-code=0
-env -i PATH="$fakes:$sys" HOME="$c/home" FAKE="$c" AIR_RAID_MAP_OS_RELEASE="$c/os-release" \
-    XDG_RUNTIME_DIR="$c/run" SWAYSOCK="$c/sway.sock" \
-    "$sys/bash" "$c/src/install.sh" > "$c/out" 2> "$c/err" || code=$?
-check_true 'unknown placeholder: status not 0' test "$code" -ne 0
-check_true 'unknown placeholder: message' grep -qF 'wayland-air-raid-map.service is not replaced' "$c/err"
-check 'unknown placeholder: no unit is installed' '' "$(find "$units" -name 'wayland-air-raid-map*' 2>&1)"
+for placeholder in @NEW_VALUE@ @V2@ @FOO@GJS@; do
+    new_case "unknown-placeholder-$placeholder"
+    mkdir -p "$c/src"
+    cp -R "$root"/install.sh "$root"/start.sh.in "$root"/failed.sh "$root"/LICENSE "$root"/systemd \
+        "$root"/core "$root"/updater "$root"/compositors "$root"/backends "$c/src/"
+    echo "Environment=\"X=$placeholder\"" >> "$c/src/systemd/wayland-air-raid-map.service.in"
+    code=0
+    env -i PATH="$fakes:$sys" HOME="$c/home" FAKE="$c" AIR_RAID_MAP_OS_RELEASE="$c/os-release" \
+        XDG_RUNTIME_DIR="$c/run" SWAYSOCK="$c/sway.sock" \
+        "$sys/bash" "$c/src/install.sh" > "$c/out" 2> "$c/err" || code=$?
+    check_true "unknown placeholder $placeholder: status not 0" test "$code" -ne 0
+    check_true "unknown placeholder $placeholder: message" grep -qF 'wayland-air-raid-map.service is not replaced' "$c/err"
+    check "unknown placeholder $placeholder: no unit is installed" '' "$(find "$units" -name 'wayland-air-raid-map*' 2>&1)"
+done
+
+# & and | are plain characters for the renderer.
+new_case and-in-path
+extra_env=(XDG_CACHE_HOME="$c/home/a&b|c" XDG_DATA_HOME="$c/home/d&e|f")
+run_install
+check 'a path with & and |: status' 0 "$code"
+check 'a path with & and |: the cache line holds it' "Environment=\"XDG_CACHE_HOME=$c/home/a&b|c\"" \
+    "$(grep '^Environment="XDG_CACHE_HOME=' "$units/wayland-air-raid-map.service")"
+check 'a path with & and |: ExecStart holds it' "ExecStart=$fakes/gjs -m $c/home/d&e|f/wayland-air-raid-map/updater/main.js" \
+    "$(grep '^ExecStart=' "$units/wayland-air-raid-map.service")"
 
 new_case at-in-path
 extra_env=(XDG_DATA_HOME="$c/d@AB@")
@@ -946,7 +967,7 @@ new_case locked
 run_install
 : > "$app/marker"
 cp -R "$c/home" "$c/home-before"
-exec 8> "$state/.install.lock"
+exec 8> "$c/run/wayland-air-raid-map.install.lock"
 flock -n 8
 : > "$c/log"
 run_install
@@ -966,8 +987,37 @@ run_with "$fakes:$noflock"
 check 'no flock: status' 1 "$code"
 check_true 'no flock: message' grep -qF 'flock is not installed' "$c/err"
 check_true 'no flock changes nothing' test ! -e "$c/home/.local"
+run_install
 run_with "$fakes:$noflock" --uninstall
-check 'uninstall, no flock: status' 1 "$code"
+check 'uninstall, no flock: status' 0 "$code"
+check_true 'uninstall, no flock: warning' \
+    grep -qxF 'wayland-air-raid-map: warning: flock is missing; uninstalling without the lock' "$c/err"
+check_true 'uninstall, no flock: the program is deleted' test ! -e "$app"
+
+# The lock file is outside the folders that the uninstall deletes: a run that starts
+# during the last uninstall steps (here, from its daemon-reload) is still blocked.
+new_case lock-late-uninstall
+run_install
+extra_env=(NESTED_INSTALL="$root/install.sh")
+run_install --uninstall
+check 'late uninstall: status' 0 "$code"
+check 'late uninstall: the install in the daemon-reload is refused' 1 "$(cat "$c/nested.code" 2>&1)"
+check_true 'late uninstall: the refused install says why' \
+    grep -qxF 'wayland-air-raid-map: another install or uninstall is running' "$c/nested.out"
+check_true 'late uninstall: the lock file stays' test -f "$c/run/wayland-air-raid-map.install.lock"
+check_true 'late uninstall: the program stays deleted' test ! -e "$app"
+
+# The lock file cannot be opened: the reason, not a bash redirection error.
+new_case lock-not-open
+mkdir -p "$c/run/wayland-air-raid-map.install.lock"
+run_install
+check 'lock not open: install status' 1 "$code"
+check 'lock not open: install message' \
+    "wayland-air-raid-map: cannot open the lock file $c/run/wayland-air-raid-map.install.lock" "$err"
+run_install --uninstall
+check 'lock not open: uninstall status' 1 "$code"
+check 'lock not open: uninstall message' \
+    "wayland-air-raid-map: cannot open the lock file $c/run/wayland-air-raid-map.install.lock" "$err"
 
 new_case uninstall-no-gjs
 run_install

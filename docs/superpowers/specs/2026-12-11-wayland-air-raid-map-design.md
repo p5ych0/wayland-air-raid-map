@@ -413,9 +413,11 @@ Install (`./install.sh`):
 
 1. Check the commands and libraries (the dependency check below).
 2. Check for a systemd user session and for `flock` (util-linux). Before the
-   first change, take the lock `~/.local/state/wayland-air-raid-map/.install.lock`
-   (`flock -n`): one install or uninstall at a time. Uninstall takes the same
-   lock.
+   first change, take the lock `$XDG_RUNTIME_DIR/wayland-air-raid-map.install.lock`
+   (`flock -n`): one install or uninstall at a time. The lock file is next to the
+   runtime folder of the program. No step deletes it, and it goes away at
+   logout. Uninstall takes the same lock. Without `flock`, uninstall goes on
+   without the lock and warns; install stops.
 3. Find the compositor and the wallpaper program. If either is not
    supported, stop with a message.
 4. Save the current wallpaper:

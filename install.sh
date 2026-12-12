@@ -33,6 +33,9 @@ START_LEFT=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-start-line.left
 # line: the manager did not have them before. The session does not give them at a
 # later login, so the start line decision counts them as absent.
 IMPORTED=$STATEDIR/imported-vars
+# The lock of the installs and uninstalls (take_lock). It is next to the runtime folder
+# of the program, so the uninstall never deletes it; it goes away at logout.
+LOCK=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$APP.install.lock
 TIMER=$APP.timer
 UNITS=("$APP.service" "$APP.timer" "$APP-failed.service")
 # The unit templates in systemd/, in the order of UNITS.
@@ -77,20 +80,21 @@ show_path() {
 }
 
 # The value goes into a unit file. systemd splits ExecStart at spaces and expands
-# % and $. Stop on these characters, and on quotes, \, &, | and ;.
+# % and $. Stop on these characters, and on quotes, \ and ;.
 check_unit_value() {
     case $1 in
-        *[[:space:][:cntrl:]\"\'\\%\$\&\|\;]*)
-            die "cannot use the path '$1' in a systemd unit: it has a space or one of the characters \" ' \\ % \$ & | ;" ;;
+        *[[:space:][:cntrl:]\"\'\\%\$\;]*)
+            die "cannot use the path '$1' in a systemd unit: it has a space or one of the characters \" ' \\ % \$ ;" ;;
     esac
 }
 
 # The value goes into a quoted Environment= line. systemd ends the value at " and reads
-# \ as an escape. Stop on these characters, on & and |, and on control characters. A space is allowed. The caller writes % as %%.
+# \ as an escape. Stop on these characters and on control characters. A space is
+# allowed. The caller writes % as %%.
 check_quoted_value() {
     case $1 in
-        *[[:cntrl:]\"\\\&\|]*)
-            die "cannot use the path '$1' in a systemd unit: it has a control character or one of the characters \" \\ & |" ;;
+        *[[:cntrl:]\"\\]*)
+            die "cannot use the path '$1' in a systemd unit: it has a control character or one of the characters \" \\" ;;
     esac
 }
 
@@ -601,7 +605,8 @@ install_program() {
 # render_unit <template>: the template with each @GJS@, @APPDIR@ and @XDG_CACHE_HOME@
 # replaced, in one pass: a value that has a placeholder name in it is not read again.
 # The placeholder check reads only the template text, not the values: it fails if the
-# template has a placeholder (@NAME@) that is not known.
+# template has a placeholder (@NAME@) that is not known. An unknown one is copied
+# through, and the scan goes on after it.
 render_unit() {
     V_GJS=$GJS V_APPDIR=$APPDIR V_XDG_CACHE_HOME=${CACHE_HOME//%/%%} awk '
         BEGIN {
@@ -612,13 +617,16 @@ render_unit() {
         {
             out = ""
             rest = $0
-            while (match(rest, /@(GJS|APPDIR|XDG_CACHE_HOME)@/)) {
-                text = substr(rest, 1, RSTART - 1)
-                if (text ~ /@[A-Z_]+@/) unknown = 1
-                out = out text value[substr(rest, RSTART, RLENGTH)]
+            while (match(rest, /@[A-Z0-9_]+@/)) {
+                name = substr(rest, RSTART, RLENGTH)
+                if (name in value) {
+                    name = value[name]
+                } else {
+                    unknown = 1
+                }
+                out = out substr(rest, 1, RSTART - 1) name
                 rest = substr(rest, RSTART + RLENGTH)
             }
-            if (rest ~ /@[A-Z_]+@/) unknown = 1
             print out rest
         }
         END { exit unknown }' "$1"
@@ -709,11 +717,10 @@ require_flock() {
 }
 
 # One install or uninstall at a time: they share NEW, OLD and OLD_UNITS. The lock is
-# held on fd 9 until the script ends, after the EXIT trap. An uninstall deletes the
-# lock file with STATEDIR at its end.
+# held on fd 9 until the script ends, after the EXIT trap. The lock file is LOCK, which
+# no step deletes: a lock on a deleted file would not stop a new run.
 take_lock() {
-    mkdir -p "$STATEDIR"
-    exec 9> "$STATEDIR/.install.lock"
+    { exec 9> "$LOCK"; } 2> /dev/null || die "cannot open the lock file $LOCK"
     flock -n 9 || die "another install or uninstall is running"
 }
 
@@ -895,8 +902,12 @@ restore_wallpaper() {
 
 uninstall_app() {
     local unit unit_cache keep_saved=0
-    require_flock
-    take_lock
+    # The uninstall is the way out: without flock it goes on, without the lock.
+    if command -v flock > /dev/null; then
+        take_lock
+    else
+        warn "flock is missing; uninstalling without the lock"
+    fi
     # Stop the timer first: a run after the restore would set the map again.
     if [ -e "$UNITDIR/$TIMER" ]; then
         systemctl --user disable --now "$TIMER" || warn "cannot stop $TIMER"
@@ -962,7 +973,7 @@ if [ "$mode" = uninstall ] && [ "$add" -eq 1 ]; then
     exit 2
 fi
 # A relative XDG folder would make the paths depend on the current folder.
-for dir in "$APPDIR" "$UNITDIR" "$STATEDIR" "$CACHEDIR"; do
+for dir in "$APPDIR" "$UNITDIR" "$STATEDIR" "$CACHEDIR" "$LOCK"; do
     [[ $dir == /* ]] || die "the XDG folders must be absolute paths, not '$dir'"
 done
 case $mode in
