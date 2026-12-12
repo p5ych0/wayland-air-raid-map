@@ -112,6 +112,10 @@ test('hyprland: transform 2 does not swap; 5 and 7 swap', () => {
     for (const t of [5, 7])
         assertDeepEqual([at(t).width, at(t).height], one(1080, 1920));
 });
+test('sway: captured from headless Sway 1.12 (rotated, fractional, disabled)', () =>
+    assertDeepEqual(sway.parse(fixture('sway-captured.json')), [
+        {name: 'HEADLESS-1', width: 1440, height: 2560, scale: 1.25},
+        {name: 'HEADLESS-2', width: 1920, height: 1200, scale: 1.5}]));
 test('sway: transform 180 does not swap; flipped-90 and flipped-270 swap', () => {
     const at = t => sway.parse(JSON.stringify([{name: 'A', active: true, scale: 1, transform: t,
         current_mode: {width: 1920, height: 1080}}]))[0];

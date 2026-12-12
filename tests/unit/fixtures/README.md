@@ -17,3 +17,7 @@ system uses this certificate or this key. Do not use them for anything else.
 - `awww-query.json`, `awww-query.txt`: output of `awww query --json` and `awww query`.
 - `hyprpaper-listactive.txt`: output of `hyprctl hyprpaper listactive`.
 - `outputs/`: monitor lists of Hyprland, niri and Sway, with two monitors each.
+- `outputs/sway-captured.json`: `swaymsg -r -t get_outputs` from headless Sway 1.12 in
+  the container of `tests/wayland` (HEADLESS-1 2560x1440 scale 1.25 transform 90,
+  HEADLESS-2 1920x1200 scale 1.5, HEADLESS-3 disabled). `outputs/sway-two.json` is the
+  same capture with the output names DP-1, eDP-1 and HDMI-A-1.

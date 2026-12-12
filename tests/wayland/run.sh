@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Runs the integration scenarios of tests/wayland/scenarios in a disposable Podman
+# container, with systemd as PID 1, a systemd user manager for the test user, and a
+# headless compositor (spec 7.3). The real install.sh, units, timer and journal run.
+# Nothing is installed on the host. Adapted from gnome-air-raid-map 0.1.1
+# tests/gnome/run-systemd.sh.
+# Usage: tests/wayland/run.sh <compositor> <backend> [scenario ...]
+#   compositor/backend: sway/awww
+#   scenarios (default, in this order): install layouts flicker session-end uninstall
+#   The scenarios share one container and run in the given order. A scenario that
+#   needs the program installs it first if it is not installed.
+# Output: TAP on stdout (numbered "ok"/"not ok" lines, "#" lines, and the plan line at
+# the end). Exit 0 if no check failed ("not ok ... # TODO" lines do not count).
+# Files go to tests/wayland/out/<compositor>-<backend>/ (run.sh empties it first).
+# Variables:
+#   FLICKER_RUNS        updates of the flicker scenario (default 100)
+#   WAYLAND_TEST_AUTHFILE  a podman auth file for the base image pull (for example a
+#                       file with "{}" when the default credentials are stale)
+#   WAYLAND_TEST_KEEP=1 keeps the container after the run (its name is printed)
+#   WAYLAND_TEST_*      go into the container: WAYLAND_TEST_LAYOUTS (scenarios/layouts.sh),
+#                       WAYLAND_TEST_NO_INSTALL=1 (session-sway.sh, ensure_installed)
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+ALL=(install layouts flicker session-end uninstall)
+
+usage() {
+    echo "usage: $0 <compositor> <backend> [scenario ...]" >&2
+    echo "  pairs: sway awww" >&2
+    echo "  scenarios: ${ALL[*]}" >&2
+    exit 2
+}
+[ $# -ge 2 ] || usage
+compositor=$1 backend=$2
+shift 2
+case $compositor/$backend in
+    sway/awww) image=arch ;;
+    *) usage ;;
+esac
+scenarios=("$@")
+[ ${#scenarios[@]} -gt 0 ] || scenarios=("${ALL[@]}")
+for scenario in "${scenarios[@]}"; do
+    [ -f "$here/scenarios/$scenario.sh" ] || { echo "no scenario: $here/scenarios/$scenario.sh" >&2; exit 2; }
+done
+
+out="$here/out/$compositor-$backend"
+rm -rf "$out"
+mkdir -p "$out"
+
+# The layer cache makes this fast when the Containerfile did not change. The
+# Containerfile comes on stdin, so the build has no context directory.
+tag="localhost/wayland-air-raid-map-test:$image"
+build=(podman build -t "$tag")
+[ -z "${WAYLAND_TEST_AUTHFILE:-}" ] || build+=(--authfile "$WAYLAND_TEST_AUTHFILE")
+if ! "${build[@]}" - < "$here/Containerfile.$image" > "$out/build.log" 2>&1; then
+    tail -n 30 "$out/build.log" >&2
+    exit 1
+fi
+
+# --systemd=always: systemd is PID 1, and Podman gives it the mounts and the cgroup
+# it needs. --privileged: without it, dbus-broker (the system bus) and the linger of
+# the test user fail in a rootless container, so the user manager does not start.
+# Rootless --privileged has only the rights of the host user. It also turns off the
+# SELinux separation, so the mounts need no :Z relabel.
+# --shm-size: grim and awww-daemon share their pictures with Sway through /dev/shm. A
+# 3840x2160 output needs 33 MB for each buffer; the Podman default of 64 MB makes grim
+# fail with SIGBUS (bus error).
+container="wayland-air-raid-map-$compositor-$backend-$$"
+remove() {
+    if [ "${WAYLAND_TEST_KEEP:-}" = 1 ]; then
+        echo "# container kept: $container" >&2
+        return
+    fi
+    podman rm -f -t 5 "$container" > /dev/null 2>&1 || true
+}
+podman run -d --rm --name "$container" --systemd=always --privileged --shm-size=1g \
+    -e "FLICKER_RUNS=${FLICKER_RUNS:-100}" --env 'WAYLAND_TEST_*' \
+    -v "$repo:/repo:ro" -v "$out:/out" \
+    "$tag" /sbin/init > /dev/null
+trap remove EXIT
+
+# No podman exec before systemd has moved itself into init.scope: an exec process
+# joins the cgroup of PID 1, and while a process is in the root cgroup of the
+# container, PID 1 cannot give the cpu and memory controllers to the user manager
+# (the cgroup v2 rule "no internal processes"). So wait on the host side.
+pid=$(podman inspect -f '{{.State.Pid}}' "$container")
+for ((i = 0; i < 300; i++)); do
+    [[ $(cat "/proc/$pid/cgroup" 2> /dev/null) == */init.scope ]] && break
+    sleep 0.1
+done
+[[ $(cat "/proc/$pid/cgroup" 2> /dev/null) == */init.scope ]] || {
+    echo "systemd in the container did not move into init.scope" >&2
+    exit 1
+}
+# Boot ends with "running" or "degraded" (some kernel file systems cannot mount in a
+# rootless container). Right after the start, systemctl cannot connect yet.
+state=
+for ((i = 0; i < 60; i++)); do
+    state=$(podman exec "$container" systemctl is-system-running --wait 2> /dev/null || true)
+    case $state in running | degraded) break ;; esac
+    sleep 1
+done
+podman exec "$container" systemctl --failed --plain --no-legend > "$out/failed-system-units.txt" 2>&1 || true
+
+started=$(date +%s)
+echo "# container $container: system $state; scenarios: ${scenarios[*]}"
+code=0
+# Numbers the "ok" and "not ok" lines, and adds the plan line. A "not ok" line without
+# "# TODO" is a failure.
+podman exec "$container" "/repo/tests/wayland/session-$compositor.sh" "$backend" "${scenarios[@]}" |
+    awk '
+        /^not ok( |$)/ { n++; line = "not ok " n substr($0, 7); if ($0 !~ /# TODO/) failed++; print line; fflush(); next }
+        /^ok( |$)/ { n++; print "ok " n substr($0, 3); fflush(); next }
+        { print; fflush() }
+        END {
+            print "1.." n
+            if (failed) printf "# %d of %d checks failed\n", failed, n
+            exit (failed > 0 || n == 0)
+        }' || code=1
+echo "# run time: $(($(date +%s) - started)) s; files: $out"
+exit $code

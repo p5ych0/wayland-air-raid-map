@@ -2,3 +2,4 @@
 .superpowers/
 /tests/leak/.cache/
 .worktrees/
+/tests/wayland/out/
