@@ -509,6 +509,12 @@ test('soak-report.sh exits 3 when the niri run did not run', () => {
         'a running soak with no timer');
 });
 
+test('the PSS rule fails for a climbing updater also when the control falls', () => {
+    const result = soak({updater: {pss: t => Math.round(3 * UNIT * t / (4 * 3600))}, control: {pss: t => (t === 1800 ? 12154 : 0)}});
+    assertEqual(verdictOf(result, RISE), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
 test('check 5 prints the median PSS of each half for the updater and the control', () => {
     // The updater: 1,000 KB more in the second half.
     const result = soak({updater: {pss: t => (t >= 8400 ? 1000 : 0)}});
