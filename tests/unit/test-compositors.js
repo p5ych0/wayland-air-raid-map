@@ -5,7 +5,10 @@ import {fakeRunner as tableRunner} from '../lib/fake-runner.js';
 import * as hyprland from '../../compositors/hyprland.js';
 import * as sway from '../../compositors/sway.js';
 import * as niri from '../../compositors/niri.js';
-import {detectCompositor, readMonitors} from '../../compositors/index.js';
+import {detectCompositor, readMonitors, socketLive} from '../../compositors/index.js';
+import {sessionEnded} from '../../updater/run.js';
+import {removeTree} from '../lib/files.js';
+import {fullSocket, unixSocket} from '../lib/sockets.js';
 
 const fakeRunner = result => tableRunner([[/./, result]]);
 
@@ -50,6 +53,64 @@ test('detect: the default check uses the file system', () => {
     GLib.file_set_contents(`${dir}/niri.sock`, '');
     const env = {XDG_RUNTIME_DIR: dir, HYPRLAND_INSTANCE_SIGNATURE: 'gone', NIRI_SOCKET: `${dir}/niri.sock`};
     assertEqual(detectCompositor(env).name, 'niri');
+});
+test('socketLive: no file, a regular file, a closed socket, a listening socket', () => {
+    const dir = GLib.dir_make_tmp('sock-XXXXXX');
+    try {
+        assertEqual(socketLive(`${dir}/none.sock`), false);
+        GLib.file_set_contents(`${dir}/file.sock`, '');
+        assertEqual(socketLive(`${dir}/file.sock`), true, 'a regular file counts as live');
+        unixSocket(`${dir}/closed.sock`, false);
+        assertTrue(GLib.file_test(`${dir}/closed.sock`, GLib.FileTest.EXISTS), 'the socket file stays');
+        assertEqual(socketLive(`${dir}/closed.sock`), false);
+        const listener = unixSocket(`${dir}/live.sock`, true);
+        try {
+            assertEqual(socketLive(`${dir}/live.sock`), true);
+        } finally {
+            listener.close();
+        }
+    } finally {
+        removeTree(dir);
+    }
+});
+test('socketLive: a full accept queue (WOULD_BLOCK) counts as live', () => {
+    const dir = GLib.dir_make_tmp('sock-XXXXXX');
+    const full = fullSocket(`${dir}/full.sock`);
+    try {
+        assertEqual(socketLive(`${dir}/full.sock`), true);
+    } finally {
+        full.close();
+        removeTree(dir);
+    }
+});
+test('detect: a crashed Hyprland (closed socket) loses to a live Sway; the session runs', () => {
+    const dir = GLib.dir_make_tmp('sock-XXXXXX');
+    GLib.mkdir_with_parents(`${dir}/hypr/old`, 0o700);
+    unixSocket(`${dir}/hypr/old/.socket.sock`, false);
+    const listener = unixSocket(`${dir}/sway.sock`, true);
+    try {
+        const env = {XDG_RUNTIME_DIR: dir, HYPRLAND_INSTANCE_SIGNATURE: 'old', SWAYSOCK: `${dir}/sway.sock`};
+        const compositor = detectCompositor(env);
+        assertEqual(compositor.name, 'sway');
+        assertEqual(sessionEnded(compositor, env), false);
+    } finally {
+        listener.close();
+        removeTree(dir);
+    }
+});
+test('detect: a crashed Sway (closed socket) loses to a live niri; the session runs', () => {
+    const dir = GLib.dir_make_tmp('sock-XXXXXX');
+    unixSocket(`${dir}/sway.sock`, false);
+    const listener = unixSocket(`${dir}/niri.sock`, true);
+    try {
+        const env = {SWAYSOCK: `${dir}/sway.sock`, NIRI_SOCKET: `${dir}/niri.sock`};
+        const compositor = detectCompositor(env);
+        assertEqual(compositor.name, 'niri');
+        assertEqual(sessionEnded(compositor, env), false);
+    } finally {
+        listener.close();
+        removeTree(dir);
+    }
 });
 test('hyprland socket path', () => assertEqual(hyprland.socketPath(
     {XDG_RUNTIME_DIR: '/run/user/1000', HYPRLAND_INSTANCE_SIGNATURE: 'abc'}), '/run/user/1000/hypr/abc/.socket.sock'));

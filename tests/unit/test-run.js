@@ -6,6 +6,7 @@ import GdkPixbuf from 'gi://GdkPixbuf';
 import System from 'system';
 import {test, run, assertEqual, assertDeepEqual, assertTrue, assertRejects} from '../lib/assert.js';
 import {removeTree} from '../lib/files.js';
+import {unixSocket} from '../lib/sockets.js';
 import {startServer} from '../lib/fixture-server.js';
 import {syntheticCollection, syntheticGeometry, syntheticThreats} from '../lib/fixtures.js';
 import {assertColorNear, pixelReaderFromPath} from '../lib/pixels.js';
@@ -293,19 +294,6 @@ test('missing socket ends the session', () => withRun(async ({server, paths, bac
     assertEqual(backend.shows.length, 0);
     assertDeepEqual(runtimeFiles(paths), []);
 }));
-
-// A Unix socket file at path. listening: a server listens on it. Else the file stays
-// after the socket is closed, as after a compositor crash (SIGKILL): nothing accepts.
-function unixSocket(path, listening) {
-    const socket = Gio.Socket.new(Gio.SocketFamily.UNIX, Gio.SocketType.STREAM, Gio.SocketProtocol.DEFAULT);
-    socket.bind(Gio.UnixSocketAddress.new(path), true);
-    if (listening) {
-        socket.listen();
-        return socket;
-    }
-    socket.close();
-    return null;
-}
 
 test('a socket file that nothing listens on ends the session (the compositor crashed)', () =>
     withRun(async ({server, dir, paths, backend, runner, once}) => {

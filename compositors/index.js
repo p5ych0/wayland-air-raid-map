@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import * as hyprland from './hyprland.js';
 import * as sway from './sway.js';
@@ -10,20 +11,48 @@ const ORDER = [
     ['NIRI_SOCKET', niri],
 ];
 
-const socketExists = path => GLib.file_test(path, GLib.FileTest.EXISTS);
+const S_IFMT = 0o170000, S_IFSOCK = 0o140000;
+
+// True if a compositor can listen on path. False if the file does not exist, or if it is
+// a Unix socket that refuses a connect: after a crash (for example SIGKILL) the
+// compositor does not delete its socket file. The connect does not block. Any other
+// answer counts as live: an accepted connect, a full accept queue (WOULD_BLOCK), no
+// permission, and a file that is not a socket (the unit tests use regular files).
+export function socketLive(path) {
+    let mode;
+    try {
+        mode = Gio.File.new_for_path(path).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null)
+            .get_attribute_uint32('unix::mode');
+    } catch (e) {
+        if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)) return false;
+        return GLib.file_test(path, GLib.FileTest.EXISTS);
+    }
+    if ((mode & S_IFMT) !== S_IFSOCK) return true;
+    const socket = Gio.Socket.new(Gio.SocketFamily.UNIX, Gio.SocketType.STREAM, Gio.SocketProtocol.DEFAULT);
+    try {
+        socket.set_blocking(false);
+        socket.connect(Gio.UnixSocketAddress.new(path), null);
+        return true;
+    } catch (e) {
+        return !(e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CONNECTION_REFUSED) ||
+            e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND));
+    } finally {
+        socket.close();
+    }
+}
 
 // The compositor of this session. The systemd user manager can keep a variable of an
-// earlier session (for example HYPRLAND_INSTANCE_SIGNATURE after a change to Sway), so
-// the first compositor whose variable is set and whose socket exists wins. If no socket
-// exists, the first compositor whose variable is set: the caller then sees that the
-// session ended. exists is for tests.
-export function detectCompositor(env, exists = socketExists) {
+// earlier session (for example HYPRLAND_INSTANCE_SIGNATURE after a change to Sway, or
+// the SWAYSOCK of a Sway that crashed), so the first compositor whose variable is set
+// and whose socket is live (socketLive) wins. If no socket is live, the first compositor
+// whose variable is set: the caller then sees that the session ended. live is for tests.
+export function detectCompositor(env, live = socketLive) {
     const set = ORDER.filter(([variable]) => env[variable]).map(([, compositor]) => compositor);
-    const live = set.find(compositor => {
+    const found = set.find(compositor => {
         const socket = compositor.socketPath(env);
-        return socket !== null && exists(socket);
+        return socket !== null && live(socket);
     });
-    return live ?? set[0] ?? null;
+    return found ?? set[0] ?? null;
 }
 
 // A monitor that a picture can be made for: a name, a physical size in whole pixels
