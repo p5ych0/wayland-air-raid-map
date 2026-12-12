@@ -536,13 +536,71 @@ test('backend show failure is a run error and keeps the state', () =>
         server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
         backend.showError = 'awww img failed';
         await assertRejects(once({now: now + 20000}), /^awww img failed$/);
-        assertEqual(readJson(paths.statePath, null).renderKey, before.renderKey);
+        // Stable names: the draw cleared the saved render key. The saved data stays.
+        assertDeepEqual(readJson(paths.statePath, null), {...before, renderKey: ''});
         // The next run tries again.
         backend.showError = null;
         const third = await once({now: now + 25000});
         assertEqual(third.drew, true);
         assertEqual(backend.shows.length, 3);
         assertTrue(readJson(paths.statePath, null).renderKey !== before.renderKey, 'the state did not move');
+    }));
+
+const textOf = path => new TextDecoder().decode(GLib.file_get_contents(path)[1]);
+const sha256Of = path => GLib.compute_checksum_for_data(GLib.ChecksumType.SHA256, GLib.file_get_contents(path)[1]);
+
+// A state file that is a folder cannot be written, also by root.
+function blockStateFile(paths) {
+    GLib.unlink(paths.statePath);
+    GLib.mkdir_with_parents(paths.statePath, 0o700);
+}
+
+// With stable names, the draw replaces the picture of the saved render key. If the state
+// write after the show fails, the state file must not name the new picture as the
+// picture of the old view.
+test('stable names: a failed state write after the show draws again when the view returns', () =>
+    withRun(async ({server, paths, backend, once}) => {
+        const picture = (await once()).shown.get('A');
+        // The state write after the show fails. A failed atomic write keeps the file as it
+        // was before the write: the text at the show.
+        let textAtShow = null;
+        const show = backend.show;
+        backend.show = async (runner, map, options) => {
+            await show(runner, map, options);
+            textAtShow = textOf(paths.statePath);
+            blockStateFile(paths);
+        };
+        server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
+        const second = await once({now: now + 20000});
+        assertTrue(second.drew && second.warnings.some(w => w.startsWith('state file: ')), second.warnings.join(' | '));
+        backend.show = show;
+        GLib.rmdir(paths.statePath);
+        GLib.file_set_contents(paths.statePath, textAtShow);
+        // The alerts return to the view of the first run.
+        server.setRoute('/api/v1/alerts', {body: JSON.stringify(ALERTS)});
+        const third = await once({now: now + 25000});
+        assertEqual(third.drew, true, 'the run did not draw again');
+        assertEqual(backend.shows.length, 3, 'the run did not show again');
+        assertColorNear(pixelReaderFromPath(picture)(...INSIDE), '#cf4655');
+    }));
+
+test('stable names: a failed invalidation write leaves the stable files untouched', () =>
+    withRun(async ({server, paths, backend, once}) => {
+        const picture = (await once()).shown.get('A');
+        const before = sha256Of(picture);
+        blockStateFile(paths);
+        server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
+        let error = null;
+        try {
+            await once({now: now + 20000});
+        } catch (e) {
+            error = e;
+        }
+        assertEqual(sha256Of(picture), before, 'the stable picture was replaced');
+        assertDeepEqual(pictureFiles(paths), ['picture-1920x1080@1.png']);
+        assertEqual(backend.shows.length, 1, 'a show call');
+        assertTrue(error !== null && /^state file: cannot clear the saved picture key: /.test(error.message),
+            `error: ${error}`);
     }));
 
 test('unique names: a failed show keeps the picture on screen', () =>
@@ -595,13 +653,79 @@ test('a command gets no more than the time left in the run', () => withRun(async
     assertTrue(timeout > 2000 && timeout <= 3000, `timeout ${timeout}`);
 }));
 test('the show call gets the time left as its wait limit', () => withRun(async ({backend, once}) => {
-    await once({deadline: monotonicMs() + 1500});
+    // The requests leave 5 s in the budget. A slow query of the wallpaper program uses
+    // them until 1.5 s are left.
+    const shown = backend.shown;
+    backend.shown = async runner => {
+        await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.max(0, Math.floor(runner.remaining()) - 1500),
+            () => {
+                resolve();
+                return GLib.SOURCE_REMOVE;
+            }));
+        return shown(runner);
+    };
+    await once({deadline: monotonicMs() + 6500});
     const limit = backend.showOptions[0].limitMs;
     assertTrue(limit > 0 && limit <= 1500, `limit ${limit}`);
 }));
 test('the wait limit of the show call is 2 s at most', () => withRun(async ({backend, once}) => {
     await once({deadline: monotonicMs() + 20000});
     assertEqual(backend.showOptions[0].limitMs, 2000);
+}));
+
+// A session that never answers. getJson cancels each request at its deadline; times maps
+// each URL path to the time from the send to the cancel, which is the deadline of the request.
+function stalledSession() {
+    const times = new Map();
+    return {
+        times,
+        send_async(msg, _priority, cancellable) {
+            const start = monotonicMs();
+            const path = msg.get_uri().get_path();
+            return new Promise((_resolve, reject) => {
+                cancellable.connect(() => {
+                    times.set(path, monotonicMs() - start);
+                    reject(new Error('cancelled'));
+                });
+            });
+        },
+    };
+}
+
+test('requests get the remaining budget minus the reserve', () => withRun(async ({once}) => {
+    const session = stalledSession();
+    // 6.5 s left and a reserve of 5 s: each request gets about 1.5 s.
+    await once({session, deadline: monotonicMs() + 6500});
+    assertDeepEqual([...session.times.keys()].sort(),
+        ['/api/v1/alerts', '/api/v1/threats', '/oblasts.geojson', '/raions.geojson']);
+    for (const [path, ms] of session.times)
+        assertTrue(ms > 1000 && ms < 3000, `${path}: ${Math.round(ms)} ms`);
+}));
+
+// Each file in the runtime folder: its name, inode and modification time. An atomic write
+// gives a new inode; a write in place gives a new modification time.
+const folderSnapshot = paths => runtimeFiles(paths).map(name => {
+    const info = Gio.File.new_for_path(`${paths.runtimeDir}/${name}`)
+        .query_info('unix::inode,time::modified,time::modified-usec', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+    return [name, info.get_attribute_uint64('unix::inode'), info.get_attribute_uint64('time::modified'),
+        info.get_attribute_uint32('time::modified-usec')];
+});
+
+test('no request starts when the budget is spent', () => withRun(async ({server, paths, backend, once}) => {
+    await once();
+    // A leftover of a killed run: a sweep would delete it.
+    GLib.file_set_contents(`${paths.runtimeDir}/picture-1920x1080@1.png.tmp`, 'x');
+    const hits = () => [...server.hits.values()].reduce((sum, n) => sum + n, 0);
+    const before = {hits: hits(), shows: backend.shows.length, state: textOf(paths.statePath), files: folderSnapshot(paths)};
+    // The monitor list cannot start either: the run uses the saved list.
+    const second = await once({now: now + 20000, deadline: monotonicMs() - 1});
+    assertEqual(hits(), before.hits, 'a request started');
+    assertEqual(backend.shows.length, before.shows, 'a show call');
+    assertDeepEqual(folderSnapshot(paths), before.files, 'a file in the runtime folder changed');
+    assertEqual(textOf(paths.statePath), before.state, 'the state file changed');
+    assertEqual(second.drew, false);
+    assertEqual(second.shown.size, 0);
+    assertTrue(second.warnings.includes('no time left for the requests; the picture stays'), second.warnings.join(' | '));
 }));
 test('a failed monitor list uses the last monitor list', () => withRun(async ({ctx, once}) => {
     await once();

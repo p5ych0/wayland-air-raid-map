@@ -17,6 +17,10 @@ import {writePicture} from './writer.js';
 const STATE_VERSION = 1;
 // The longest time that the wallpaper program can take to show a new picture.
 const SHOW_WAIT_MS = 2000;
+// The time that the requests leave in the run budget: to draw, to show (2 s wait) and to save.
+const NET_RESERVE_MS = 5000;
+// With less time than this for the requests, the run stops before them.
+const MIN_NET_MS = 1000;
 
 const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
 
@@ -173,12 +177,15 @@ function applyResponse(feed, settled, accept) {
 // each failed request and for each fallback; the data in the picture is then stale,
 // but the run did its work. Rejects only on a run error: no monitor list now and none
 // in the state file, or an error while drawing, writing or showing a picture. After a
-// run error the state file does not change, so the next run tries again.
+// run error the state file keeps the saved data, so the next run tries again. With
+// stable names, a run that draws first clears the saved render key.
 // version is the program version in the render key (core/view.js renderKey).
 // deadline (monotonic ms, default: 22 s from now) is the end of the time budget of the
 // run. Every command gets the time that is left, 5 s at most; a command with less than
-// 300 ms left does not start and the run rejects. The network requests keep their own
-// 15 s deadline.
+// 300 ms left does not start and the run rejects. The network requests get the time
+// that is left minus NET_RESERVE_MS, 15 s at most. With less than 1 s for them, the
+// run stops after the monitor list: no request, no query, no sweep, no draw, no show
+// and no state write. The screen keeps its picture; this is not a run error.
 //
 // A run error while the compositor socket is gone is the end of the session too: at
 // logout the wallpaper program and the compositor stop during the run, and the failure
@@ -205,11 +212,17 @@ async function runSteps({session, env, runner, compositor, backend, paths, now, 
     const {monitors, groups} = await readGroups(compositor, runner, env, state.monitors, warnings);
 
     // All requests start at the same time, so the slowest request sets the network
-    // time: one 15-second deadline, not two in a row (TimeoutStartSec=25s, spec 5.7).
+    // time: one deadline, not two in a row (TimeoutStartSec=25s, spec 5.7).
+    const netLimit = Math.min(15000, Math.floor(runner.remaining()) - NET_RESERVE_MS);
+    // Too little time for the requests: the run changes nothing, and the screen keeps its picture.
+    if (netLimit < MIN_NET_MS) {
+        return {sessionEnded: false, drew: false, shown: new Map(),
+            warnings: [...warnings, 'no time left for the requests; the picture stays']};
+    }
     const [boundaries, alertsResponse, threatsResponse] = await Promise.allSettled([
-        loadGeometry(session, base, paths.cacheDir, now),
-        getJson(session, `${base}/api/v1/alerts`),
-        getJson(session, `${base}/api/v1/threats`),
+        loadGeometry(session, base, paths.cacheDir, now, {deadlineMs: netLimit}),
+        getJson(session, `${base}/api/v1/alerts`, {deadlineMs: netLimit}),
+        getJson(session, `${base}/api/v1/threats`, {deadlineMs: netLimit}),
     ]);
     // Without boundaries the picture shows the loading message, and the alerts are
     // checked only for their shape. This is not a run error.
@@ -266,6 +279,16 @@ async function runSteps({session, env, runner, compositor, backend, paths, now, 
     let finished = false;
     try {
         if (drew) {
+            // stable: the new files replace the saved pictures. First the saved render key
+            // goes, so that a failed state write after the show (or a kill) cannot make the
+            // next run take the new files for the saved view. The saved feeds stay.
+            if (backend.fileNames === 'stable') {
+                try {
+                    writeJsonAtomic(paths.statePath, {version: STATE_VERSION, ...state, renderKey: ''});
+                } catch (e) {
+                    throw new Error(`state file: cannot clear the saved picture key: ${messageOf(e)}`);
+                }
+            }
             for (const group of groups) {
                 // stable: write a temporary file and rename it, so the wallpaper program never
                 // reads a half-written file. unique: no output shows the new name yet.

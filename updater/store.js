@@ -64,7 +64,7 @@ const entryOf = known => ({etag: known.etag, checkedAt: known.checkedAt});
 
 // Returns {geometry, version, entry, changed, warning}. warning is the error of a
 // cache write that failed, the error of an invalid 200 answer, or ''.
-async function loadOne(session, url, path, entry, now) {
+async function loadOne(session, url, path, entry, now, deadlineMs) {
     const cached = loadValid(path);
     const known = cached && entry && typeof entry.etag === 'string' ? entry : null;
     if (cached && known && typeof known.checkedAt === 'number' &&
@@ -85,7 +85,7 @@ async function loadOne(session, url, path, entry, now) {
     };
     let result;
     try {
-        result = await getJson(session, url, {etag: cached && known ? known.etag : null});
+        result = await getJson(session, url, {etag: cached && known ? known.etag : null, deadlineMs});
     } catch (e) {
         return keepCache(e, e.status === 200);
     }
@@ -114,12 +114,12 @@ async function loadOne(session, url, path, entry, now) {
 
 // Returns {geometry, version, warnings}. warnings has one line for each cache
 // write that failed and for each invalid 200 answer that the cache replaced; the
-// boundaries are valid all the same.
-export async function loadGeometry(session, base, cacheDir, now) {
+// boundaries are valid all the same. deadlineMs limits each request (getJson; default 15 s).
+export async function loadGeometry(session, base, cacheDir, now, {deadlineMs} = {}) {
     const metaPath = GLib.build_filenamev([cacheDir, 'geometry.json']);
     const meta = readJson(metaPath, {}) || {};
     const load = (name, entry) => loadOne(session, `${base}/${name}.geojson`,
-        GLib.build_filenamev([cacheDir, `${name}.geojson`]), entry, now);
+        GLib.build_filenamev([cacheDir, `${name}.geojson`]), entry, now, deadlineMs);
     // Both files load at the same time, so a slow server costs one deadline, not two.
     const [oblasts, raions] = await Promise.all([load('oblasts', meta.oblasts), load('raions', meta.raions)]);
     const warnings = [oblasts.warning, raions.warning].filter(warning => warning !== '');
