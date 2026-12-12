@@ -345,6 +345,13 @@ each run: the updater does not start, nothing fails, and no banner shows.
 The journal gets one line for each skipped run:
 `Air raid map wallpaper update skipped, no trigger condition checks were met.`
 
+### At login
+
+The first run can come before the compositor starts `awww-daemon`. If no
+wallpaper program runs and the session started less than 20 seconds ago, the
+run prints `waiting for the wallpaper program` and ends without an error.
+The next run shows the map.
+
 ### When the compositor exits
 
 The timer stops when your session ends. With `graphical-session.target`,
