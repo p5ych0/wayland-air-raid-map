@@ -39,7 +39,7 @@
 //   shorter of the two roles): the wallpaper program runs with one PID in both roles
 //   for the whole soak; the PSS plateau rule: the largest PSS in the second half after
 //   the warm-up minus the largest in the first half, minus the same rise of the
-//   control, is at most 1 unit (8,100 KB, one 1920x1080 RGBA picture buffer); the
+//   control (0 if the control falls), is at most 1 unit (8,100 KB, one 1920x1080 RGBA picture buffer); the
 //   wallpaper program of the updater role uses less than 1 % of one core on average.
 //   The trends of PSS, anonymous PSS, shmem PSS and RSS are printed; an added PSS trend
 //   in the second half above 1 unit per day (337.5 KB/h) is a REVIEW line. The picture
@@ -406,7 +406,9 @@ function pairChecks(updater, control, final) {
         `${Math.round((1 + SETS_SHARE) * 100)} % of the picture changes of the updater (${goodSets} of ${changes})`);
     verdict(u.restarts === 0 && c.restarts === 0 && u.alive === u.samples && c.alive === c.samples,
         `${updater.name}: ${updater.daemon} runs with one PID in this role and in the control for the whole soak`);
-    const added = u.rise - c.rise;
+    // A control whose PSS falls (for example one early sample during a set) must not
+    // add to the rise of the updater: the control can only excuse a rise.
+    const added = u.rise - Math.max(0, c.rise);
     print(`  added rise ${fixed(added, 0)} KB (${fixed(added / UNIT_KB, 2)} units); the limit is ` +
         `${RISE_LIMIT_UNITS} unit (${RISE_LIMIT_UNITS * UNIT_KB} KB)`);
     verdict(Number.isFinite(added) && added <= RISE_LIMIT_UNITS * UNIT_KB,

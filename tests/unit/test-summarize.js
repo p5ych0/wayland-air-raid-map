@@ -166,6 +166,13 @@ test('check 5 subtracts the rise of the control', () => {
     assertTrue(result.output.includes('added rise 0 KB'), `the added rise in:\n${result.output}`);
 });
 
+test('a control whose PSS falls does not add to the rise of the updater', () => {
+    // The control has a picture buffer in one early sample (a sample during a set).
+    const result = soak({control: {pss: t => (t === 1800 ? 12154 : 0)}});
+    assertEqual(verdictOf(result, RISE), 'PASS');
+    assertTrue(result.output.includes('added rise 0 KB'), `the added rise in:\n${result.output}`);
+});
+
 test('a plateau after the first half passes the rise rule', () => {
     // The PSS rises by 3 units in the first hour, then stays.
     const result = soak({updater: {pss: t => (t < 3600 ? Math.round(3 * UNIT * t / 3600) : 3 * UNIT)}});
@@ -480,6 +487,10 @@ test('soak-report.sh also reports the 1-hour niri run', () => {
     assertTrue(scheduled.output.includes('the niri run is scheduled'), scheduled.output);
     assertEqual(scheduled.status, 2, `exit status; output:\n${scheduled.output}`);
     assertEqual(report(soakFiles()).status, 0, 'no niri run and no timer');
+    const climb = {updater: {pss: t => Math.round(3 * UNIT * t / (4 * 3600))}};
+    assertEqual(report(soakFiles(climb), {timer: true}).status, 1, 'a FAIL wins over a scheduled niri run');
+    assertEqual(report(soakFiles({hours: 24, samplesHours: 3, done: false}), {niri: niriFiles({done: false})}).status, 3,
+        'a stopped soak wins over a running one');
 });
 
 await run();

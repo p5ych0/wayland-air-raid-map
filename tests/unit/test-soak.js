@@ -288,7 +288,7 @@ const SAMPLER_FAKES = {
     hyprctl: 'printf "%s\\n" "$*" >> "$FAKE_LOG"; ls "$CONTROL_DIR" >> "$FAKE_LOG"',
 };
 
-function samplerWith(role, backend, {target = null, fakes = {}} = {}) {
+function samplerWith(role, backend, {target = null, fakes = {}, env = {}, seconds = 4} = {}) {
     const dir = GLib.dir_make_tmp('air-raid-sampler-XXXXXX');
     try {
         for (const [name, body] of Object.entries({...SAMPLER_FAKES, ...fakes})) write(`${dir}/bin/${name}`, `#!/bin/bash\n${body}\n`, 0o755);
@@ -309,10 +309,10 @@ function samplerWith(role, backend, {target = null, fakes = {}} = {}) {
             PATH: `${dir}/bin:${GLib.getenv('PATH')}`, HOME_DIR: dir, FAKE_LOG: `${dir}/calls`,
             CONTROL_DIR: `${dir}/runtime/soak-control`,
             SOAK_OUT: `${dir}/out`, SOAK_PROC: `${dir}/proc`, SOAK_RUNTIME: `${dir}/runtime`,
-            SOAK_CURSOR_DIR: dir, SOAK_POWEROFF: '0', SOAK_TICK: '1', SOAK_SAMPLE: '1',
+            SOAK_CURSOR_DIR: dir, SOAK_POWEROFF: '0', SOAK_TICK: '1', SOAK_SAMPLE: '1', SOAK_SETTLE: '0', ...env,
         };
         for (const [name, value] of Object.entries(settings)) launcher.setenv(name, value, true);
-        const process = launcher.spawnv(['timeout', '30', 'bash', SAMPLER, '4', role, backend, 'HEADLESS-1', '1',
+        const process = launcher.spawnv(['timeout', '30', 'bash', SAMPLER, `${seconds}`, role, backend, 'HEADLESS-1', '1',
             `${dir}/a.png`, `${dir}/b.png`]);
         const [, output] = process.communicate_utf8(null, null);
         const table = name => lines(read(`${dir}/out/${name}`)).filter(line => !line.startsWith('#')).map(line => line.split('\t'));
@@ -381,6 +381,19 @@ test('a control with a target sets a picture as many times as the target says', 
     const r = samplerWith('control', 'awww', {target: 2});
     assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
     assertEqual(r.sets.length, 2, `sets: ${r.sets}`);
+});
+
+test('a control takes no sample less than SOAK_SETTLE s after a set', () => {
+    // The fake awww maps a picture buffer for 0.5 s (a PSS of 99999 KB).
+    const awww = SAMPLER_FAKES.awww + `
+        rollup="$SOAK_PROC/777/smaps_rollup"
+        cp "$rollup" "$rollup.normal" 2> /dev/null
+        printf 'Rss: 99999 kB\\nPss: 99999 kB\\nPss_Anon: 0 kB\\nPss_File: 0 kB\\nPss_Shmem: 99999 kB\\n' > "$rollup"
+        ( sleep 0.5; cp "$rollup.normal" "$rollup" ) > /dev/null 2>&1 &`;
+    const r = samplerWith('control', 'awww', {fakes: {awww}, env: {SOAK_SAMPLE: '3', SOAK_SETTLE: '1'}, seconds: 7});
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertTrue(r.sets.length >= 2, `sets: ${r.sets.length}`);
+    assertTrue(r.samples.length >= 2 && r.samples.every(s => s[3] === '60000'), `PSS of the samples: ${r.samples.map(s => s[3])}`);
 });
 
 test('the hyprpaper control uses a new file for each change and deletes the old one', () => {

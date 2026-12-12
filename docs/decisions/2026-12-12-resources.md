@@ -162,6 +162,14 @@ The load values of the soak, with their source:
 
 The harness was tested before the start: unit tests (`tests/unit/test-soak.js`, `tests/unit/test-summarize.js`), and two short live runs of all roles (7 and 5 minutes). The second live run used the control mode that follows the updater: 6 picture changes and 6 sets on Sway; 6 changes and 5 sets on Hyprland (the copy delay of the VM).
 
+### Samples during a control set
+
+In the first 20 minutes of the soak, 3 samples of `hyprland-control` had 12,154 KB of shmem PSS more than the other samples (at 0, 301 and 603 s). The Hyprland control gets its target every 5 minutes (the copy of the VM files), and then sets some pictures, one each 5 s. A sample in that time sees the buffer of the new picture. A falling control then gave a false FAIL of the PSS rule (added rise 12,153 KB with a flat updater).
+Two fixes:
+
+- `summarize.js`: the rise of the control counts as 0 if it is negative. The control can only excuse a rise of the updater. This applies to the running soak.
+- `soak-sampler.sh`: a control sets no picture in the 10 s before a sample (`SOAK_SETTLE`). The running soak uses a copy of the old sampler, so this applies only to the next soak. In the running soak, the control samples can have these peaks; they are in both halves, so they do not hide a rise of the updater.
+
 ### The CPU margin of check 4
 
 The margin of the check 4 CPU rule is small. In the first 13 runs of the 7-minute live test (Sway), the runs used 0.85 % of one core (the limit is 1 %): about 0.3 s of CPU time each 30 s. The first runs download the boundaries, so the 24-hour value can be lower. The host is loaded (see above), and the cap runs of check 1 show that load makes the same work use more CPU time. A FAIL of this rule must be compared with the host load at the same time.

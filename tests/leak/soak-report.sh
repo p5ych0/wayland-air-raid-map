@@ -11,7 +11,7 @@
 # role, the last lines of soak.log), then the output of tests/leak/summarize.js --soak.
 # The files of a VM role come over ssh every 300 s (tests/leak/soak.sh), so while the
 # soak runs they can be up to 5 minutes old.
-# Exit status (with two folders: the highest):
+# Exit status (with two folders: the more important one, in the order 4, 3, 1, 2, 0):
 #   0  the soak is over ("done"), and no line is FAIL;
 #   1  a line is FAIL (also while the soak runs, and for an aborted soak);
 #   2  no line is FAIL, and the soak runs (PENDING), or the niri run is scheduled;
@@ -75,9 +75,13 @@ report() {
     esac
 }
 
+# The status of two folders: the more important one (4, 3, 1, 2, 0).
 worst=0
+rank() {
+    case $1 in 4) echo 4 ;; 3) echo 3 ;; 1) echo 2 ;; 2) echo 1 ;; *) echo 0 ;; esac
+}
 note() {
-    [ "$1" -le "$worst" ] || worst=$1
+    [ "$(rank "$1")" -le "$(rank "$worst")" ] || worst=$1
 }
 
 if [ $# -gt 1 ]; then

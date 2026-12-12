@@ -17,7 +17,7 @@
 # after the end, default 1800, if tests/leak/soak.sh did not stop it first),
 # SOAK_SESSION_ENV (default $SOAK_OUT/session.env: the environment of the wallpaper
 # program, NUL-separated), SOAK_PROC (default /proc), SOAK_CURSOR_DIR (default /var/tmp),
-# SOAK_TICK (default 5: seconds between two passes of the loop), SOAK_SAMPLE (default 60),
+# SOAK_TICK (default 5: seconds between two passes of the loop), SOAK_SAMPLE (default 60), SOAK_SETTLE (default 10),
 # SOAK_RUNTIME (default /run/user/<uid of tester>; a test gives a folder of its own).
 # Files in $SOAK_OUT (each line is written at once, so a crash keeps the lines before it):
 #   samples.tsv  every SOAK_SAMPLE s: the wallpaper program (awww-daemon or hyprpaper) of
@@ -43,6 +43,9 @@ PROC=${SOAK_PROC:-/proc}
 CURSOR_DIR=${SOAK_CURSOR_DIR:-/var/tmp}
 TICK=${SOAK_TICK:-5}
 SAMPLE=${SOAK_SAMPLE:-60}
+# A control sets no picture in the SETTLE s before a sample: awww-daemon maps the buffer
+# of a new picture for a short time, and a sample must not see it.
+SETTLE=${SOAK_SETTLE:-10}
 GRACE=${SOAK_GRACE:-1800}
 [ $# -eq 7 ] || { echo "usage: $0 <seconds> <role> <backend> <output> <period> <picture a> <picture b>" >&2; exit 2; }
 seconds=$1 role=$2 backend=$3 output=$4 period=$5
@@ -220,7 +223,7 @@ next=$start
 next_set=$start
 while :; do
     now=$(date +%s)
-    if [ "$role" = control ] && [ "$now" -lt "$end" ]; then
+    if [ "$role" = control ] && [ "$now" -lt "$end" ] && [ $((next - now)) -ge "$SETTLE" ]; then
         target=$(cat "$OUT/target" 2> /dev/null)
         if [[ $target =~ ^[0-9]+$ ]]; then
             [ "$sets" -ge "$target" ] || set_picture
