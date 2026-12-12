@@ -1,0 +1,3 @@
+: DP-1: 2560x1440, scale: 1, currently displaying: image: /home/u/w.png
+: HDMI-A-1: 1920x1080, scale: 1, currently displaying: color: 000000
+: eDP-1: 1920x1200, scale: 1.5, currently displaying: image: /home/u/My Pictures/air raid, map.png

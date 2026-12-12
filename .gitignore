@@ -1,2 +1,4 @@
-.worktrees/
+/out/
 .superpowers/
+/tests/leak/.cache/
+.worktrees/

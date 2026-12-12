@@ -1,0 +1,31 @@
+{
+"": [
+    {
+        "name": "DP-1",
+        "width": 2560,
+        "height": 1440,
+        "scale": 1,
+        "displaying": {
+            "image": "/home/u/w.png"
+        }
+    },
+    {
+        "name": "HDMI-A-1",
+        "width": 1920,
+        "height": 1080,
+        "scale": 1,
+        "displaying": {
+            "color": "#ff000000"
+        }
+    },
+    {
+        "name": "eDP-1",
+        "width": 1920,
+        "height": 1200,
+        "scale": 1.5,
+        "displaying": {
+            "image": "/home/u/My Pictures/air raid, map.png"
+        }
+    }
+]
+}

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT
+// One updater run: gjs -m updater/main.js (spec 5.4). The systemd timer starts it.
+// Exit 0: the wallpaper shows the current data, or the last data marked as stale; or
+// the session ended and the timer stops.
+// Exit 1: a run error, with one line on stderr; systemd then shows the failure banner.
+// Variables: AIR_RAID_MAP_LABEL_MODE (updated | unchanged; the default comes from the
+// wallpaper program), the compositor variables (HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK,
+// NIRI_SOCKET) and AIR_RAID_MAP_API_BASE (net.js).
+// Test hook: AIR_RAID_MAP_DISPLAY='WxH@S[,...]' replaces the monitor list
+// (compositors/index.js). Its outputs are named OUT-1, OUT-2, ..., which no real
+// compositor has, so do not set it in a real session.
+import GLib from 'gi://GLib';
+import System from 'system';
+import {detectBackend} from '../backends/index.js';
+import {detectCompositor} from '../compositors/index.js';
+import {monotonicMs, realRunner, RUN_BUDGET_MS} from './command.js';
+import {apiBase, createSession} from './net.js';
+import {processNames} from './processes.js';
+import {runOnce, sessionEnded} from './run.js';
+import {appPaths} from './store.js';
+
+const NAME = 'wayland-air-raid-map';
+const TIMER = 'wayland-air-raid-map.timer';
+const NO_COMPOSITOR = 'No supported compositor: HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK and NIRI_SOCKET are not set.';
+const LABEL_MODES = ['updated', 'unchanged'];
+
+const oneLine = text => String(text).replace(/\s*\n\s*/g, ' ').trim();
+const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
+const warn = text => printerr(`${NAME}: warning: ${oneLine(text)}`);
+
+// The environment of the process as an object.
+function environment() {
+    const env = {};
+    for (const entry of GLib.get_environ()) {
+        const at = entry.indexOf('=');
+        if (at > 0) env[entry.slice(0, at)] = entry.slice(at + 1);
+    }
+    return env;
+}
+
+// An unknown value is not a run error: the map still updates, so the failure banner
+// would be wrong. Warn and use the default.
+function choice(env, variable, allowed, fallback) {
+    const value = env[variable];
+    if (!value) return fallback;
+    if (allowed.includes(value)) return value;
+    warn(`${variable}=${value} is not ${allowed.join(' or ')}; using ${fallback}`);
+    return fallback;
+}
+
+// The session ended: the timer stops itself (spec 5.7). A failure is a warning only,
+// because the run did its work. --no-block returns at once; the 2 s limit keeps a run
+// that used its 22 s budget inside TimeoutStartSec=25s.
+async function stopTimer() {
+    print(`${NAME}: the session ended; stopping the timer`);
+    const argv = ['systemctl', '--user', 'stop', '--no-block', TIMER];
+    try {
+        const result = await realRunner.run(argv, {timeoutMs: 2000});
+        if (result.status !== 0)
+            warn(`cannot stop the timer: ${argv.join(' ')} failed with status ${result.status}: ${result.stderr}`);
+    } catch (e) {
+        warn(`cannot stop the timer: ${messageOf(e)}`);
+    }
+}
+
+async function main() {
+    // The time budget starts here, before the first command.
+    const deadline = monotonicMs() + RUN_BUDGET_MS;
+    const env = environment();
+    const compositor = detectCompositor(env);
+    if (!compositor) throw new Error(NO_COMPOSITOR);
+    // Before the wallpaper program check: after the session the program does not run.
+    // A missing socket variable is a run error (exit 1).
+    if (sessionEnded(compositor, env)) {
+        await stopTimer();
+        return;
+    }
+    let result;
+    try {
+        const backend = detectBackend(compositor.name, processNames());
+        const base = apiBase();
+        result = await runOnce({
+            session: createSession({base}),
+            env,
+            runner: realRunner,
+            compositor,
+            backend,
+            paths: appPaths(),
+            now: Date.now(),
+            deadline,
+            base,
+            labelMode: choice(env, 'AIR_RAID_MAP_LABEL_MODE', LABEL_MODES, backend.labelMode),
+        });
+    } catch (e) {
+        // As in runOnce: at logout the compositor and the wallpaper program stop, also
+        // before the run starts (the wallpaper program check). An error while the socket
+        // is gone is a warning, and the failure banner must not start.
+        if (!sessionEnded(compositor, env)) throw e;
+        result = {sessionEnded: true, warnings: [`${messageOf(e)} (the session ended)`]};
+    }
+    for (const warning of result.warnings) warn(warning);
+    // The session ended during the run: the run error is a warning above.
+    if (result.sessionEnded) await stopTimer();
+}
+
+// Soup and the commands complete in the GLib main loop.
+const loop = GLib.MainLoop.new(null, false);
+let status = 0;
+main().catch(e => {
+    status = 1;
+    printerr(`${NAME}: ${oneLine(messageOf(e))}`);
+}).finally(() => loop.quit());
+loop.run();
+System.exit(status);

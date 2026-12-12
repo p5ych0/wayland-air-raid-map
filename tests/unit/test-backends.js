@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT
+import {test, run, assertEqual, assertTrue} from '../lib/assert.js';
+import {detectBackend, BACKEND_DISABLED} from '../../backends/index.js';
+
+const names = (...list) => new Set(list);
+const message = fn => {
+    try {
+        fn();
+    } catch (e) {
+        return e.message;
+    }
+    return null;
+};
+
+test('no daemon names supported programs', () => {
+    assertEqual(message(() => detectBackend('sway', names('bash'))),
+        'No supported wallpaper program runs. Start awww-daemon (Hyprland, Sway, niri) or hyprpaper (Hyprland).');
+});
+test('swaybg message', () => {
+    assertEqual(message(() => detectBackend('sway', names('swaybg'))),
+        'swaybg is not supported: it cannot change the picture without a restart. Use awww instead. Run ./install.sh for the steps.');
+});
+test('mpvpaper message', () => {
+    assertEqual(message(() => detectBackend('niri', names('mpvpaper'))), 'mpvpaper is not supported. Use awww or hyprpaper.');
+    assertEqual(message(() => detectBackend('niri', names('wpaperd'))), 'wpaperd is not supported. Use awww or hyprpaper.');
+});
+test('swaybg is reported before mpvpaper', () => {
+    assertEqual(message(() => detectBackend('sway', names('mpvpaper', 'swaybg'))).startsWith('swaybg is not supported'), true);
+});
+test('hyprpaper on sway refused', () => {
+    assertEqual(message(() => detectBackend('sway', names('hyprpaper'))),
+        'hyprpaper is supported only on Hyprland. Use awww on Sway.');
+    assertEqual(message(() => detectBackend('niri', names('hyprpaper'))),
+        'hyprpaper is supported only on Hyprland. Use awww on niri.');
+});
+test('hyprpaper on hyprland', () => {
+    assertEqual(detectBackend('hyprland', names('hyprpaper')).name, 'hyprpaper');
+});
+test('awww wins over hyprpaper', () => {
+    assertEqual(detectBackend('hyprland', names('hyprpaper', 'awww-daemon')).name, 'awww');
+});
+test('supported daemon wins over swaybg', () => {
+    assertEqual(detectBackend('sway', names('swaybg', 'awww-daemon')).name, 'awww');
+});
+test('swww fallback', async () => {
+    const backend = detectBackend('sway', names('swww-daemon'));
+    assertEqual(backend.name, 'awww');
+    const calls = [];
+    await backend.show({run: async argv => {
+        calls.push(argv[0]);
+        return {status: 0, stdout: '', stderr: ''};
+    }}, new Map([['A', '/a.png']]));
+    assertEqual(calls[0], 'swww');
+});
+test('awww-daemon uses the awww binary', async () => {
+    const calls = [];
+    await detectBackend('sway', names('awww-daemon')).show({run: async argv => {
+        calls.push(argv[0]);
+        return {status: 0, stdout: '', stderr: ''};
+    }}, new Map([['A', '/a.png']]));
+    assertEqual(calls[0], 'awww');
+});
+test('disabled pair refused', () => {
+    assertEqual(message(() => detectBackend('hyprland', names('hyprpaper'), new Set(['hyprland/hyprpaper']))),
+        'hyprpaper on Hyprland is not supported in this version. See the README.');
+    assertEqual(message(() => detectBackend('niri', names('awww-daemon'), new Set(['niri/awww']))),
+        'awww on niri is not supported in this version. See the README.');
+});
+test('BACKEND_DISABLED is a Set', () => assertTrue(BACKEND_DISABLED instanceof Set));
+
+run();
