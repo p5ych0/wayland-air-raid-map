@@ -12,7 +12,7 @@ import {canonicalPath} from './paths.js';
 import {pictureGroups} from './pictures.js';
 import {loadGeometry, readJson, writeJsonAtomic} from './store.js';
 import {VERSION} from './version.js';
-import {writePicture} from './writer.js';
+import {pictureFolder, writePicture} from './writer.js';
 
 const STATE_VERSION = 1;
 // The longest time that the wallpaper program can take to show a new picture.
@@ -283,6 +283,9 @@ async function runSteps({session, env, runner, compositor, backend, paths, now, 
             // goes, so that a failed state write after the show (or a kill) cannot make the
             // next run take the new files for the saved view. The saved feeds stay.
             if (backend.fileNames === 'stable') {
+                // The state file is in the picture folder: the write must not make the
+                // folder with mode 0755.
+                pictureFolder(dir);
                 try {
                     writeJsonAtomic(paths.statePath, {version: STATE_VERSION, ...state, renderKey: ''});
                 } catch (e) {
@@ -306,7 +309,7 @@ async function runSteps({session, env, runner, compositor, backend, paths, now, 
             if (drew || current === undefined || canonical(current) !== canonical(path)) toShow.set(output, path);
         }
         // hyprpaper waits up to 2 s for the picture, but not past the deadline.
-        if (toShow.size > 0) await backend.show(runner, toShow, {limitMs: Math.min(SHOW_WAIT_MS, runner.remaining())});
+        if (toShow.size > 0) await backend.show(runner, toShow, {limitMs: Math.min(SHOW_WAIT_MS, Math.floor(runner.remaining()))});
         // Every current output now shows its wanted picture (the same file for the outputs
         // that got no show call). The other outputs still show what the query reported.
         // Without that answer, ask again: an output outside the monitor list can show a

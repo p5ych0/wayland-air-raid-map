@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import Cairo from 'cairo';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GdkPixbuf from 'gi://GdkPixbuf';
@@ -189,6 +190,23 @@ test('a runtime folder with mode 0755 has mode 0700 after a run', () => withRun(
     await once();
     assertEqual(modeOf(paths.runtimeDir), '700');
 }));
+
+// The state write that clears the saved render key comes before the draw. It must not
+// make the folder with mode 0755.
+test('stable names: a first run creates the picture folder with mode 0700 even if drawing fails', () =>
+    withRun(async ({paths, once}) => {
+        const paint = Cairo.Context.prototype.paint;
+        Cairo.Context.prototype.paint = () => {
+            throw new Error('drawing failed');
+        };
+        try {
+            await assertRejects(once(), /^drawing failed$/);
+        } finally {
+            Cairo.Context.prototype.paint = paint;
+        }
+        assertTrue(exists(paths.statePath), 'no state write before the draw');
+        assertEqual(modeOf(paths.runtimeDir), '700');
+    }));
 
 test('same minute same data does not draw or show', () => withRun(async ({backend, once}) => {
     const first = await once();
@@ -654,19 +672,21 @@ test('a command gets no more than the time left in the run', () => withRun(async
 }));
 test('the show call gets the time left as its wait limit', () => withRun(async ({backend, once}) => {
     // The requests leave 5 s in the budget. A slow query of the wallpaper program uses
-    // them until 1.5 s are left.
+    // them until 1.9 s are left.
     const shown = backend.shown;
     backend.shown = async runner => {
-        await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.max(0, Math.floor(runner.remaining()) - 1500),
+        await new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.max(0, Math.floor(runner.remaining()) - 1900),
             () => {
                 resolve();
                 return GLib.SOURCE_REMOVE;
             }));
         return shown(runner);
     };
-    await once({deadline: monotonicMs() + 6500});
+    // 8 s: the requests get about 3 s, far above the 1 s minimum.
+    await once({deadline: monotonicMs() + 8000});
     const limit = backend.showOptions[0].limitMs;
-    assertTrue(limit > 0 && limit <= 1500, `limit ${limit}`);
+    assertTrue(limit > 0 && limit <= 1900, `limit ${limit}`);
+    assertTrue(Number.isInteger(limit), `limit ${limit} is not a whole number of ms`);
 }));
 test('the wait limit of the show call is 2 s at most', () => withRun(async ({backend, once}) => {
     await once({deadline: monotonicMs() + 20000});
@@ -694,12 +714,12 @@ function stalledSession() {
 
 test('requests get the remaining budget minus the reserve', () => withRun(async ({once}) => {
     const session = stalledSession();
-    // 6.5 s left and a reserve of 5 s: each request gets about 1.5 s.
-    await once({session, deadline: monotonicMs() + 6500});
+    // 8 s left and a reserve of 5 s: each request gets about 3 s.
+    await once({session, deadline: monotonicMs() + 8000});
     assertDeepEqual([...session.times.keys()].sort(),
         ['/api/v1/alerts', '/api/v1/threats', '/oblasts.geojson', '/raions.geojson']);
     for (const [path, ms] of session.times)
-        assertTrue(ms > 1000 && ms < 3000, `${path}: ${Math.round(ms)} ms`);
+        assertTrue(ms > 1500 && ms < 4500, `${path}: ${Math.round(ms)} ms`);
 }));
 
 // Each file in the runtime folder: its name, inode and modification time. An atomic write

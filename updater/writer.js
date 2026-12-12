@@ -54,6 +54,20 @@ export function removeFile(path) {
         throw new Error(`Cannot delete ${path}`);
 }
 
+// Creates the picture folder dir with mode 0700, or gives a folder that exists mode 0700.
+// Returns the absolute path of the folder.
+export function pictureFolder(dir) {
+    const absDir = Gio.File.new_for_path(dir).get_path();
+    // Only the user can list the runtime folder.
+    if (GLib.mkdir_with_parents(absDir, 0o700) !== 0)
+        throw new Error(`Cannot create the folder ${absDir}`);
+    // mkdir does not change a folder that exists: an older version made it with
+    // mode 0755. A failed chmod does not stop the run, because the picture can
+    // still be written.
+    GLib.chmod(absDir, 0o700);
+    return absDir;
+}
+
 // Writes the surface as a PNG file `name` in dir with the reload method, then
 // finishes the surface (also on an error). Returns the absolute path that the
 // wallpaper must show.
@@ -63,14 +77,7 @@ export function writePicture(surface, dir, method, name = PICTURE) {
             throw new Error(`Unknown reload method: ${method}`);
         if (name === '' || name.includes('/'))
             throw new Error(`Not a file name: ${name}`);
-        const absDir = Gio.File.new_for_path(dir).get_path();
-        // Only the user can list the runtime folder.
-        if (GLib.mkdir_with_parents(absDir, 0o700) !== 0)
-            throw new Error(`Cannot create the folder ${absDir}`);
-        // mkdir does not change a folder that exists: an older version made it with
-        // mode 0755. A failed chmod does not stop the run, because the picture can
-        // still be written.
-        GLib.chmod(absDir, 0o700);
+        const absDir = pictureFolder(dir);
         const path = GLib.build_filenamev([absDir, name]);
         if (method === 'in-place') {
             writePng(surface, path);
