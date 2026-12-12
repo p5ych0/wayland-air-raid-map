@@ -256,10 +256,11 @@ async function runSteps({session, env, runner, compositor, backend, paths, now, 
         for (const output of group.outputs) wanted.set(output, pictures[group.key]);
 
     // Earlier runs that were killed or failed can have left files: delete them before
-    // this run makes new ones, so the folder holds two files for each group or fewer.
-    // The files on screen stay. The saved pictures stay unless this run replaces them.
-    // Without a query no picture goes: after a failed state write or a kill after the
-    // show call, an output can show a file that the state file does not name.
+    // this run makes new ones. The files on screen stay. The saved pictures stay unless
+    // this run replaces them. Without a query no picture goes: after a failed state write
+    // or a kill after the show call, an output can show a file that the state file does
+    // not name. So while the query fails, the folder can grow by one picture each run;
+    // the first run with an answer deletes the old pictures.
     const shownPaths = onScreen && [...onScreen.values()];
     sweepRuntimeDir(dir, shownPaths, drew ? [] : previous.values(), warnings);
     let finished = false;
@@ -285,12 +286,22 @@ async function runSteps({session, env, runner, compositor, backend, paths, now, 
         if (toShow.size > 0) await backend.show(runner, toShow, {limitMs: Math.min(SHOW_WAIT_MS, runner.remaining())});
         // Every current output now shows its wanted picture (the same file for the outputs
         // that got no show call). The other outputs still show what the query reported.
-        const stillShown = [...(onScreen ?? [])].filter(([output]) => !toShow.has(output)).map(([, path]) => path);
+        // Without that answer, ask again: an output outside the monitor list can show a
+        // picture of ours. No answer again: null, so every picture stays.
+        let stillShown = null;
+        if (onScreen) {
+            stillShown = [...onScreen].filter(([output]) => !toShow.has(output)).map(([, path]) => path);
+        } else {
+            try {
+                stillShown = [...(await backend.shown(runner)).values()];
+            } catch (e) {
+                // The first query gave the warning.
+            }
+        }
         // The picture is good even if the state cannot be saved; the next run then draws again.
         try {
             writeJsonAtomic(paths.statePath, {
-                version: STATE_VERSION, alerts, threats, monitors, renderKey: key,
-                pictures, wanted: Object.fromEntries(wanted),
+                version: STATE_VERSION, alerts, threats, monitors, renderKey: key, pictures,
             });
         } catch (e) {
             warnings.push(`state file: ${messageOf(e)}`);

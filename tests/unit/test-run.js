@@ -170,7 +170,7 @@ test('first run draws and shows the picture', () => withRun(async ({paths, backe
     assertDeepEqual(state.threats.payload, THREATS);
     assertDeepEqual(state.monitors, [FHD]);
     assertDeepEqual(state.pictures, {'1920x1080@1': picture});
-    assertDeepEqual(state.wanted, {A: picture});
+    assertDeepEqual(Object.keys(state).sort(), ['alerts', 'monitors', 'pictures', 'renderKey', 'threats', 'version']);
     assertTrue(typeof state.renderKey === 'string' && state.renderKey.length > 0, 'no render key');
 }));
 
@@ -226,7 +226,7 @@ test('unique names: new file each draw, old deleted after show', () => withRun(a
     assertEqual(b, `${paths.runtimeDir}/picture-1920x1080@1-${now + 60000}.png`);
     assertDeepEqual(filesAtShow, [GLib.path_get_basename(a), GLib.path_get_basename(b)].sort());
     assertDeepEqual(pictureFiles(paths), [GLib.path_get_basename(b)]);
-    assertDeepEqual(readJson(paths.statePath, null).wanted, {A: b});
+    assertDeepEqual(readJson(paths.statePath, null).pictures, {'1920x1080@1': b});
 }, {fileNames: 'unique'}));
 
 test('unique names: a name that exists gets a number', () => withRun(async ({paths, server, once}) => {
@@ -348,8 +348,23 @@ test('removed monitor gets no show call', () => withRun(async ({ctx, paths, back
     assertDeepEqual([...backend.shows[1].keys()], ['A']);
     assertDeepEqual(entries(second.shown), [['A', first.shown.get('A')]]);
     assertTrue(!exists(b), 'the file of the removed monitor is still there');
-    assertDeepEqual(readJson(paths.statePath, null).wanted, {A: first.shown.get('A')});
+    assertDeepEqual(readJson(paths.statePath, null).pictures, {'1920x1080@1': first.shown.get('A')});
 }));
+
+// The compositor no longer lists B, but the wallpaper program still does: B can still
+// show its picture, so the file stays.
+test('an output the wallpaper program still lists keeps its picture', () =>
+    withRun(async ({ctx, paths, backend, once}) => {
+        ctx.monitors = [FHD, {name: 'B', width: 2560, height: 1440, scale: 1}];
+        const first = await once();
+        const b = first.shown.get('B');
+        ctx.monitors = [FHD];
+        const second = await once({now: now + 20000});
+        assertEqual(second.drew, true);
+        assertDeepEqual([...backend.shows[1].keys()], ['A']);
+        assertTrue(exists(b), 'the picture of B was deleted');
+        assertDeepEqual(pictureFiles(paths), ['picture-1920x1080@1.png', 'picture-2560x1440@1.png']);
+    }));
 
 // The monitor list can omit an output that still shows our picture: a saved list after
 // a failed monitor query, or an output that comes during the requests. No show call of
@@ -396,7 +411,7 @@ test('foreign picture is shown again without a draw', () => withRun(async ({path
     assertEqual(backend.shows.length, 2);
     assertDeepEqual(entries(backend.shows[1]), entries(first.shown));
     assertTrue(exists(first.shown.get('A')), 'the picture was deleted');
-    assertDeepEqual(readJson(paths.statePath, null).wanted, {A: first.shown.get('A')});
+    assertDeepEqual(readJson(paths.statePath, null).pictures, {'1920x1080@1': first.shown.get('A')});
 }));
 
 test('foreign picture with unique names: shown again under the same name', () =>
@@ -444,6 +459,28 @@ test('a failed query of the wallpaper program shows on every output with a warni
         assertDeepEqual(second.warnings, ['wallpaper program: awww query failed; showing the picture on every monitor']);
     }));
 
+// Only the first query fails. After the show call a second query gives the files on
+// screen: C keeps its picture, and the old picture of A goes.
+test('failed query then successful show keeps the picture of an output outside the snapshot', () =>
+    withRun(async ({ctx, server, paths, backend, once}) => {
+        ctx.monitors = [FHD, {name: 'C', width: 2560, height: 1440, scale: 1}];
+        const first = await once();
+        const c = first.shown.get('C');
+        ctx.monitors = [FHD];
+        server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
+        const shown = backend.shown;
+        let queries = 0;
+        backend.shown = async runner => {
+            if (queries++ === 0) throw new Error('hyprctl hyprpaper listactive failed');
+            return shown(runner);
+        };
+        const second = await once({now: now + 20000});
+        assertEqual(second.drew, true);
+        assertDeepEqual([...backend.shows[1].keys()], ['A']);
+        assertTrue(exists(c), 'the end sweep deleted the picture of C');
+        assertDeepEqual(pictureFiles(paths), [GLib.path_get_basename(second.shown.get('A')), GLib.path_get_basename(c)].sort());
+    }, {fileNames: 'unique'}));
+
 test('unique names: a failed query keeps the old picture until the show call', () =>
     withRun(async ({server, paths, backend, once}) => {
         const first = await once();
@@ -458,30 +495,9 @@ test('unique names: a failed query keeps the old picture until the show call', (
         const second = await once({now: now + 20000});
         assertEqual(second.drew, true);
         assertTrue(filesAtShow.includes(GLib.path_get_basename(first.shown.get('A'))), 'the old picture was deleted before the show call');
-        assertDeepEqual(pictureFiles(paths), [GLib.path_get_basename(second.shown.get('A'))]);
-    }, {fileNames: 'unique'}));
-
-// The state write failed or the run was killed after a show call: an output can show a
-// file of ours that is in the saved wanted map but is not the saved picture.
-test('a failed query keeps the files of the saved wanted map in the start sweep', () =>
-    withRun(async ({server, paths, backend, once}) => {
-        await once();
-        const shownFile = `${paths.runtimeDir}/picture-1920x1080@1-${now - 1000}.png`;
-        GLib.file_set_contents(shownFile, 'x');
-        const state = readJson(paths.statePath, null);
-        GLib.file_set_contents(paths.statePath, JSON.stringify({...state, wanted: {A: shownFile}}));
-        server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
-        backend.shownError = 'hyprctl hyprpaper listactive failed';
-        let filesAtShow = null;
-        const show = backend.show;
-        backend.show = async (runner, map) => {
-            filesAtShow = pictureFiles(paths);
-            await show(runner, map);
-        };
-        const second = await once({now: now + 20000});
-        assertEqual(second.drew, true);
-        assertTrue(filesAtShow.includes(GLib.path_get_basename(shownFile)), 'the file of the saved wanted map was deleted before the show call');
-        assertDeepEqual(pictureFiles(paths), [GLib.path_get_basename(second.shown.get('A'))]);
+        // The second query after the show call fails too: no answer, so no picture goes.
+        assertDeepEqual(pictureFiles(paths),
+            [GLib.path_get_basename(first.shown.get('A')), GLib.path_get_basename(second.shown.get('A'))].sort());
     }, {fileNames: 'unique'}));
 
 // After a show call and a failed state write, A shows a file that the state file does not
@@ -751,7 +767,7 @@ for (const [name, damage] of DAMAGES) {
         const state = readJson(paths.statePath, null);
         assertEqual(state.version, 1);
         assertEqual(state.alerts.lastSuccess, now + 20000);
-        assertDeepEqual(state.wanted, {A: second.shown.get('A')});
+        assertDeepEqual(state.pictures, {'1920x1080@1': second.shown.get('A')});
     }));
 }
 
@@ -840,7 +856,7 @@ test('main runs once with awww and exits 0', () => withRun(async ({server, dir})
     });
     const state = readJson(`${dir}/run/wayland-air-raid-map/state.json`, null);
     const picture = `${dir}/run/wayland-air-raid-map/picture-1280x720@1.png`;
-    assertDeepEqual(state.wanted, {'OUT-1': picture});
+    assertDeepEqual(state.pictures, {'1280x720@1': picture});
     assertDeepEqual(pictureSize(picture), [1280, 720]);
     assertDeepEqual(calls(dir).filter(line => line.startsWith('awww img')),
         [`awww img -o OUT-1 --resize crop --transition-type none ${picture}`]);
