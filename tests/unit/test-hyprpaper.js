@@ -83,13 +83,15 @@ test('save returns outputs object', async () => {
 });
 test('restore skips missing files', async () => {
     const r = fakeRunner([[/wallpaper/, OK]]);
-    await hyprpaper.restore(r, {outputs: {A: '/nonexistent/x.png'}});
+    const result = await hyprpaper.restore(r, {outputs: {A: '/nonexistent/x.png'}});
     assertEqual(r.calls.length, 0);
+    assertDeepEqual(result, {restored: [], skipped: {A: '/nonexistent/x.png'}});
 });
 test('restore shows existing files only', async () => {
     const existing = GLib.build_filenamev([dir, 'fixtures', 'hyprpaper-listactive.txt']);
     const r = fakeRunner([[/wallpaper/, OK], [/listactive/, list(`A: ${existing}\n`)]]);
-    await hyprpaper.restore(r, {outputs: {A: existing, B: '/nonexistent/x.png'}});
+    const result = await hyprpaper.restore(r, {outputs: {A: existing, B: '/nonexistent/x.png'}});
+    assertDeepEqual(result, {restored: ['A'], skipped: {B: '/nonexistent/x.png'}}, 'the skipped output is reported');
     assertDeepEqual(r.calls[0], ['hyprctl', 'hyprpaper', 'wallpaper', `A, ${existing}, cover`]);
     assertEqual(r.calls.filter(c => c[2] === 'wallpaper').length, 1);
 });

@@ -7,7 +7,7 @@
 //                       (for example awww-daemon): always needed, the target does
 //                       not start it
 //   save             -> {backend, outputs}: the wallpaper now, for uninstall
-//   restore <file>   -> gives the saved wallpaper back
+//   restore <file>   -> gives the saved wallpaper back; fails if a saved picture is missing
 // Success: JSON on stdout, exit 0. Failure: one line on stderr, exit 1.
 import GLib from 'gi://GLib';
 import System from 'system';
@@ -125,8 +125,13 @@ export async function runCli(argv, {env, runner, procNames, readFile}) {
             const backend = detectBackend(compositor.name, procNames);
             if (saved?.backend !== backend.name)
                 throw new Error(`The saved wallpaper is from ${saved?.backend}, but ${backend.name} runs. Start ${saved?.backend} and try again.`);
-            await backend.restore(runner, saved);
-            return ok({restored: Object.keys(saved.outputs ?? {})});
+            const {restored, skipped} = await backend.restore(runner, saved);
+            const missing = Object.entries(skipped ?? {});
+            if (missing.length > 0) {
+                throw new Error(`saved wallpaper missing for ${missing.map(([output]) => output).join(', ')}: ` +
+                    `${missing.map(([, path]) => path).join(', ')}`);
+            }
+            return ok({restored});
         }
         default:
             throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, startline-for <command>, save or restore <file>.`);

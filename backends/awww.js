@@ -79,12 +79,18 @@ export function makeAwww(binary = 'awww') {
             return {outputs: Object.fromEntries(await backend.shown(runner))};
         },
 
+        // Shows each saved picture that still exists. Returns {restored: outputs,
+        // skipped: {output: path}}: a missing picture (for example on a drive that is
+        // not mounted) is skipped and reported, so the caller can keep the saved file.
         async restore(runner, saved) {
             const map = new Map();
+            const skipped = {};
             for (const [output, path] of Object.entries(saved?.outputs ?? {})) {
                 if (GLib.file_test(path, GLib.FileTest.EXISTS)) map.set(output, path);
+                else skipped[output] = path;
             }
             await backend.show(runner, map);
+            return {restored: [...map.keys()], skipped};
         },
     };
     return backend;

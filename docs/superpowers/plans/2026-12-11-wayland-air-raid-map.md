@@ -115,7 +115,7 @@ type PictureGroup;
 //  shown(runner): Promise<Map<string /*output*/, string /*path*/>>,
 //  show(runner, Map<string /*output*/, string /*path*/>): Promise<void>,
 //  save(runner): Promise<object> /* JSON for uninstall */,
-//  restore(runner, saved: object): Promise<void>}
+//  restore(runner, saved: object): Promise<{restored: string[], skipped: {[output]: path}}>}
 type Backend;
 ```
 
@@ -251,7 +251,7 @@ Commands:
 - `show`: one call per distinct path: `awww img -o OUT1,OUT2 --resize crop --transition-type none PATH`.
 - `shown`: `awww query --json` when it parses; else parse the text form of `awww query` (one line per output, `OUT: …, currently displaying: image: PATH`). The builder checks both forms against awww 0.12 and records the JSON shape in a test fixture.
 - `save`: the result of `shown`, as `{outputs: {[name]: path}}`; color-only outputs are skipped.
-- `restore`: `show` with the saved map; files that no longer exist are skipped.
+- `restore`: `show` with the saved map; files that no longer exist are skipped and returned in `skipped`.
 
 - [ ] **Step 1: Write the failing tests:**
 

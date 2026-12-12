@@ -20,13 +20,15 @@ SAVED=$STATEDIR/saved-wallpaper.json
 # STATEDIR, which it deletes. There is one such file: a later failed restore replaces
 # it with the newer wallpaper. The install does not read it.
 KEPT=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-saved-wallpaper.json
-# The record of the start lines that --add-start-line added: pairs of lines, the
-# config file and then the line.
+# The record of the start lines that --add-start-line added: entries of three lines,
+# the config file, the marker line and the start line. The marker is a comment in the
+# syntax of the config (install-cli.js startline gives it). No release has written
+# another format, so there is no migration.
 START_RECORD=$STATEDIR/start-line
-# The pairs that an uninstall could not remove, outside STATEDIR. The next install
-# takes them into its record, and the next uninstall tries them again.
+# The entries that an uninstall could not remove, outside STATEDIR, in the same
+# format. The next install takes them into its record, and the next uninstall tries
+# them again.
 START_LEFT=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-start-line.left
-MARKER="# added by $APP"
 TIMER=$APP.timer
 UNITS=("$APP.service" "$APP.timer" "$APP-failed.service")
 # The unit templates in systemd/, in the order of UNITS.
@@ -286,22 +288,24 @@ backup_path() {
     printf '%s\n' "$path"
 }
 
-# record_has <file> <line>: the record has this pair.
+# record_has <file> <marker> <line>: the record has this entry.
 record_has() {
     [ -f "$START_RECORD" ] || return 1
-    FILE=$1 LINE=$2 awk '
-        NR % 2 == 1 { file = $0; next }
-        file == ENVIRON["FILE"] && $0 == ENVIRON["LINE"] { found = 1 }
+    FILE=$1 MARKER=$2 LINE=$3 awk '
+        NR % 3 == 1 { file = $0; next }
+        NR % 3 == 2 { marker = $0; next }
+        file == ENVIRON["FILE"] && marker == ENVIRON["MARKER"] && $0 == ENVIRON["LINE"] { found = 1 }
         END { exit !found }' "$START_RECORD"
 }
 
-# Takes the pairs that an earlier uninstall could not remove into the record.
+# Takes the entries that an earlier uninstall could not remove into the record.
 adopt_left_pairs() {
-    local file line failed=0
+    local file marker line failed=0
     [ -f "$START_LEFT" ] || return 0
     mkdir -p "$STATEDIR"
-    while IFS= read -r -u 3 file && IFS= read -r -u 3 line; do
-        if ! record_has "$file" "$line" && ! printf '%s\n%s\n' "$file" "$line" >> "$START_RECORD"; then
+    while IFS= read -r -u 3 file && IFS= read -r -u 3 marker && IFS= read -r -u 3 line; do
+        if ! record_has "$file" "$marker" "$line" &&
+            ! printf '%s\n%s\n%s\n' "$file" "$marker" "$line" >> "$START_RECORD"; then
             failed=1
             break
         fi
@@ -313,11 +317,12 @@ adopt_left_pairs() {
     rm -f -- "$START_LEFT"
 }
 
-# add_start_line <file> <line>: backs up the config and appends the marker and the line.
+# add_start_line <file> <marker> <line>: backs up the config and appends the marker
+# and the line.
 # A missing config is not created: the compositor would then read only this line and
 # lose its default config (for Sway, /etc/sway/config with all key bindings).
 add_start_line() {
-    local file=$1 line=$2 backup newline
+    local file=$1 marker=$2 line=$3 backup newline
     [[ $file == /* ]] || { warn "the config path is not absolute: $file"; return 1; }
     if [ ! -f "$file" ]; then
         echo "$(show_path "$file") does not exist, so the script did not add the start line."
@@ -332,12 +337,12 @@ add_start_line() {
     if [ -s "$file" ] && [ -n "$(tail -c 1 -- "$file")" ]; then
         newline=$'\n'
     fi
-    if ! printf '%s%s\n%s\n' "$newline" "$MARKER" "$line" >> "$file"; then
+    if ! printf '%s%s\n%s\n' "$newline" "$marker" "$line" >> "$file"; then
         warn "cannot add the start line to $file"
         return 1
     fi
-    if ! record_has "$file" "$line" &&
-        ! { mkdir -p "$STATEDIR" && printf '%s\n%s\n' "$file" "$line" >> "$START_RECORD"; }; then
+    if ! record_has "$file" "$marker" "$line" &&
+        ! { mkdir -p "$STATEDIR" && printf '%s\n%s\n%s\n' "$file" "$marker" "$line" >> "$START_RECORD"; }; then
         warn "cannot write $START_RECORD: the uninstall cannot remove the start line from $file"
     fi
     echo "Added the start line to $(show_path "$file")."
@@ -347,19 +352,20 @@ add_start_line() {
 # Step 8: the start line (spec 5.8). A failure here does not stop the install:
 # the timer starts now in any case. The caller ignores the status.
 start_line() {
-    local add=$1 json fields needed reason file line present
+    local add=$1 json fields needed reason file marker line present
     local -a values
-    if ! json=$(cli startline) || ! fields=$(json_fields "$json" needed reason file line present); then
+    if ! json=$(cli startline) || ! fields=$(json_fields "$json" needed reason file marker line present); then
         warn "cannot find out if a start line is necessary: the map starts now, but maybe not at the next login"
         return 0
     fi
     mapfile -t values <<< "$fields"
-    needed=${values[0]:-} reason=${values[1]:-} file=${values[2]:-} line=${values[3]:-} present=${values[4]:-}
+    needed=${values[0]:-} reason=${values[1]:-} file=${values[2]:-} marker=${values[3]:-} line=${values[4]:-}
+    present=${values[5]:-}
     if [ "$needed" = false ]; then
         echo "No start line is necessary: $reason."
         return 0
     fi
-    if [ "$needed" != true ] || [ -z "$file" ] || [ -z "$line" ]; then
+    if [ "$needed" != true ] || [ -z "$file" ] || [ -z "$marker" ] || [ -z "$line" ]; then
         warn "the start line result is not complete: the map starts now, but maybe not at the next login"
         return 0
     fi
@@ -368,7 +374,7 @@ start_line() {
         return 0
     fi
     if [ "$add" -eq 1 ]; then
-        add_start_line "$file" "$line" && return 0
+        add_start_line "$file" "$marker" "$line" && return 0
     fi
     # The line runs at the next login. No reload runs an exec line, and the timer runs now.
     echo "Add this line to $(show_path "$file"). It starts the map at each login (the timer runs now):"
@@ -626,11 +632,11 @@ reset_failed() {
     done < <(systemctl --user reset-failed "$@" 2>&1)
 }
 
-# remove_start_line <file> <line>: removes the marker line and the start line after
+# remove_start_line <file> <marker> <line>: removes the marker line and the start line after
 # it, once, and nothing else. Status 0: removed. 3: the file or the lines are not
 # found, so there is nothing to try again. 1: the file cannot be written.
 remove_start_line() {
-    local file=$1 line=$2 target temporary message status=0
+    local file=$1 marker=$2 line=$3 target temporary message status=0
     if [ ! -f "$file" ]; then
         warn "$file is not found: the start line is not removed"
         return 3
@@ -646,7 +652,7 @@ remove_start_line() {
         warn "cannot write $file: ${message:-cp failed}. The start line is not removed"
         return 1
     fi
-    MARKER=$MARKER LINE=$line awk '
+    MARKER=$marker LINE=$line awk '
         BEGIN { marker = ENVIRON["MARKER"]; line = ENVIRON["LINE"] }
         { lines[NR] = $0 }
         END {
@@ -675,25 +681,25 @@ remove_start_line() {
     echo "Removed the start line from $(show_path "$file")."
 }
 
-# Removes each pair of the record and of START_LEFT. The pairs that cannot be
-# written go to a new START_LEFT; a pair that is not found gets only its warning.
+# Removes each entry of the record and of START_LEFT. The entries that cannot be
+# written go to a new START_LEFT; an entry that is not found gets only its warning.
 # fd 3: the commands in the loop cannot read the lists.
 remove_start_lines() {
-    local list file line key status left=()
+    local list file marker line key status left=()
     local -A seen=()
     for list in "$START_RECORD" "$START_LEFT"; do
         [ -f "$list" ] || continue
         while IFS= read -r -u 3 file; do
-            if ! IFS= read -r -u 3 line; then
+            if ! IFS= read -r -u 3 marker || ! IFS= read -r -u 3 line; then
                 warn "$list ends after the file $file: remove its start line by hand"
                 break
             fi
-            key=$file$'\n'$line
+            key=$file$'\n'$marker$'\n'$line
             [ -z "${seen[$key]:-}" ] || continue
             seen[$key]=1
             status=0
-            remove_start_line "$file" "$line" || status=$?
-            [ "$status" -ne 1 ] || left+=("$file" "$line")
+            remove_start_line "$file" "$marker" "$line" || status=$?
+            [ "$status" -ne 1 ] || left+=("$file" "$marker" "$line")
         done 3< "$list"
     done
     if [ ${#left[@]} -eq 0 ]; then

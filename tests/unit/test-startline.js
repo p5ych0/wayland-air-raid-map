@@ -8,6 +8,7 @@ const HOME = '/home/u';
 const CMD = `${HOME}/.local/share/wayland-air-raid-map/start`;
 const base = {compositor: 'sway', hyprlandVersion: null, targetActive: false, managerEnv: {}, configText: '', home: HOME, cmd: CMD};
 const go = o => startLine({...base, ...o});
+const MARKER = {hash: '# added by wayland-air-raid-map', lua: '-- added by wayland-air-raid-map', kdl: '// added by wayland-air-raid-map'};
 
 test('target active needs no line', () => assertDeepEqual(
     go({targetActive: true, managerEnv: {SWAYSOCK: '/run/s'}}),
@@ -17,7 +18,7 @@ test('target active but variable missing needs a line', () => {
     assertEqual(r.needed, true);
 });
 test('hyprland 0.57 uses lua', () => assertDeepEqual(go({compositor: 'hyprland', hyprlandVersion: '0.57.0'}),
-    {needed: true, file: `${HOME}/.config/hypr/hyprland.lua`, present: false,
+    {needed: true, marker: MARKER.lua, file: `${HOME}/.config/hypr/hyprland.lua`, present: false,
         line: `hl.on("hyprland.start", function() hl.exec_cmd("${CMD}") end)`}));
 test('hyprland 0.55 and null use lua', () => {
     assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.55.1'}).file, `${HOME}/.config/hypr/hyprland.lua`);
@@ -25,11 +26,11 @@ test('hyprland 0.55 and null use lua', () => {
     assertEqual(go({compositor: 'hyprland', hyprlandVersion: 'junk'}).file, `${HOME}/.config/hypr/hyprland.lua`);
 });
 test('hyprland 0.54 uses exec-once', () => assertDeepEqual(go({compositor: 'hyprland', hyprlandVersion: '0.54.2'}),
-    {needed: true, file: `${HOME}/.config/hypr/hyprland.conf`, present: false, line: `exec-once = ${CMD}`}));
+    {needed: true, marker: MARKER.hash, file: `${HOME}/.config/hypr/hyprland.conf`, present: false, line: `exec-once = ${CMD}`}));
 test('sway line', () => assertDeepEqual(go({}),
-    {needed: true, file: `${HOME}/.config/sway/config`, present: false, line: `exec ${CMD}`}));
+    {needed: true, marker: MARKER.hash, file: `${HOME}/.config/sway/config`, present: false, line: `exec ${CMD}`}));
 test('niri line', () => assertDeepEqual(go({compositor: 'niri'}),
-    {needed: true, file: `${HOME}/.config/niri/config.kdl`, present: false, line: `spawn-at-startup "${CMD}"`}));
+    {needed: true, marker: MARKER.kdl, file: `${HOME}/.config/niri/config.kdl`, present: false, line: `spawn-at-startup "${CMD}"`}));
 test('configHome and NIRI_CONFIG move the file', () => {
     assertEqual(go({configHome: '/x/cfg'}).file, '/x/cfg/sway/config');
     assertEqual(go({compositor: 'niri', niriConfig: '/n/c.kdl'}).file, '/n/c.kdl');
@@ -119,7 +120,7 @@ test('a command that only starts with the path does not match', () => {
     assertEqual(go({configText: `exec ${CMD}-old\n`}).present, false);
     assertEqual(go({configText: `exec ${CMD}x\n`}).present, false);
     assertEqual(go({configText: `exec ${CMD}\n`}).present, true);
-    assertEqual(go({configText: `exec ${CMD}; foo\n`}).present, true);
+    assertEqual(go({configText: `exec ${CMD}; foo\n`}).present, false);
 });
 test('CRLF config', () => {
     assertEqual(go({configText: `set $a 1\r\nexec ${CMD}\r\n`}).present, true);
@@ -152,7 +153,7 @@ test('cli startline for sway, config missing', async () => {
         [/^systemctl --user show-environment/, {stdout: 'FOO=bar\n'}],
     ]));
     assertEqual(r.status, 0);
-    assertDeepEqual(out(r), {needed: true, file: `${HOME}/.config/sway/config`, line: `exec ${CMD}`, present: false});
+    assertDeepEqual(out(r), {needed: true, marker: MARKER.hash, file: `${HOME}/.config/sway/config`, line: `exec ${CMD}`, present: false});
 });
 test('cli startline needed false when target is active', async () => {
     const r = await runCli(['startline'], opts({NIRI_SOCKET: '/n', HOME}, [
@@ -168,7 +169,7 @@ test('cli startline hyprland reads version, XDG_CONFIG_HOME, and config text', a
         [/show-environment/, {stdout: ''}],
         [/hyprctl version -j/, {stdout: '{"tag":"v0.54.1"}'}],
     ], {readFile: p => { read.push(p); return `exec-once = ${CMD}\n`; }}));
-    assertDeepEqual(out(r), {needed: true, file: '/cfg/hypr/hyprland.conf', line: `exec-once = ${CMD}`, present: true});
+    assertDeepEqual(out(r), {needed: true, marker: MARKER.hash, file: '/cfg/hypr/hyprland.conf', line: `exec-once = ${CMD}`, present: true});
     assertDeepEqual(read, ['/cfg/hypr/hyprland.conf']);
 });
 test('cli startline hyprland: failed hyprctl means lua', async () => {
@@ -198,6 +199,15 @@ test('cli restore calls the backend', async () => {
     assertEqual(r.status, 0);
     assertEqual(runner.calls.some(c => c[0] === 'awww' && c.includes("/etc/hostname")), true);
 });
+test('cli restore fails with one line when a saved picture is missing', async () => {
+    const runner = fakeRunner([[/^awww img/, {}]]);
+    const r = await runCli(['restore', '/f.json'], {env: {SWAYSOCK: '/s'}, runner, procNames: new Set(['awww-daemon']),
+        readFile: () => '{"backend":"awww","outputs":{"eDP-1":"/etc/hostname","HDMI-A-1":"/media/usb/x.png"}}'});
+    assertEqual(r.status, 1, 'a skipped output is a failure');
+    assertEqual(r.stdout, '');
+    assertEqual(r.stderr, 'wayland-air-raid-map: saved wallpaper missing for HDMI-A-1: /media/usb/x.png');
+    assertEqual(runner.calls.some(c => c[0] === 'awww' && c.includes('/etc/hostname')), true, 'the other outputs are restored');
+});
 test('cli restore without a file or with bad JSON fails', async () => {
     assertEqual((await runCli(['restore'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon'])}))).status, 1);
     assertEqual((await runCli(['restore', '/f'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon']), readFile: () => '{x'}))).status, 1);
@@ -209,18 +219,18 @@ test('cli startline-for gives the compositor and the line for another command, t
         [/show-environment/, {stdout: 'SWAYSOCK=/s\n'}],
     ]));
     assertEqual(r.status, 0);
-    assertDeepEqual(out(r), {compositor: 'sway', needed: true, file: `${HOME}/.config/sway/config`, line: 'exec awww-daemon', present: false});
+    assertDeepEqual(out(r), {compositor: 'sway', needed: true, marker: MARKER.hash, file: `${HOME}/.config/sway/config`, line: 'exec awww-daemon', present: false});
 });
 test('cli startline-for hyprland lua and niri', async () => {
     const hypr = await runCli(['startline-for', 'awww-daemon'], opts({HYPRLAND_INSTANCE_SIGNATURE: 'x', HOME}, [
         [/hyprctl version -j/, {stdout: '{"tag":"v0.57.0"}'}],
     ]));
-    assertDeepEqual(out(hypr), {compositor: 'hyprland', needed: true, file: `${HOME}/.config/hypr/hyprland.lua`, present: false,
+    assertDeepEqual(out(hypr), {compositor: 'hyprland', needed: true, marker: MARKER.lua, file: `${HOME}/.config/hypr/hyprland.lua`, present: false,
         line: 'hl.on("hyprland.start", function() hl.exec_cmd("awww-daemon") end)'});
     const read = [];
     const niri = await runCli(['startline-for', 'awww-daemon'], opts({NIRI_SOCKET: '/n', HOME, NIRI_CONFIG: '/n/c.kdl'}, [],
         {readFile: p => { read.push(p); return 'spawn-at-startup "awww-daemon"\n'; }}));
-    assertDeepEqual(out(niri), {compositor: 'niri', needed: true, file: '/n/c.kdl', line: 'spawn-at-startup "awww-daemon"', present: true});
+    assertDeepEqual(out(niri), {compositor: 'niri', needed: true, marker: MARKER.kdl, file: '/n/c.kdl', line: 'spawn-at-startup "awww-daemon"', present: true});
     assertDeepEqual(read, ['/n/c.kdl']);
 });
 test('cli startline-for quotes the command', async () => {
@@ -237,7 +247,7 @@ test('cli startline uses XDG_DATA_HOME for the start command, in the line and th
     const table = [[/is-active/, {status: 3, stdout: 'inactive\n'}], [/show-environment/, {stdout: ''}]];
     const custom = '/data/wayland-air-raid-map/start';
     const missing = await runCli(['startline'], opts({SWAYSOCK: '/s', HOME, XDG_DATA_HOME: '/data'}, table));
-    assertDeepEqual(out(missing), {needed: true, file: `${HOME}/.config/sway/config`, line: `exec ${custom}`, present: false});
+    assertDeepEqual(out(missing), {needed: true, marker: MARKER.hash, file: `${HOME}/.config/sway/config`, line: `exec ${custom}`, present: false});
     const present = await runCli(['startline'], opts({SWAYSOCK: '/s', HOME, XDG_DATA_HOME: '/data'}, table,
         {readFile: () => `exec ${custom}\n`}));
     assertEqual(out(present).present, true);
@@ -278,6 +288,36 @@ test('only a start line counts as present, not a key binding or another mention'
 test('lua: hl.exec_cmd in a function body is not present without hl.on("hyprland.start" on the line', () => {
     const text = `local function start()\n    hl.exec_cmd("${CMD}")\nend\nhl.on("hyprland.start", start)\n`;
     assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.57.0', configText: text}).present, false);
+});
+test('the path counts only in the executable position', () => {
+    const lua = {compositor: 'hyprland', hyprlandVersion: '0.57.0'};
+    const conf = {compositor: 'hyprland', hyprlandVersion: '0.54.0'};
+    const niri = {compositor: 'niri'};
+    const cases = [
+        [{}, `exec echo ${CMD}`, false],
+        [{}, `exec sh -c '${CMD}'`, false],
+        [{}, `exec_always notify-send ${CMD}`, false],
+        [{}, `exec --no-startup-id ${CMD}`, true],
+        [{}, `exec ${CMD} # start the map`, true],
+        [{}, `exec "${CMD}"   `, true],
+        [conf, `exec-once = echo ${CMD}`, false],
+        [conf, `exec-once = ${CMD} # start the map`, true],
+        [niri, `spawn-at-startup "echo" "${CMD}"`, false],
+        [niri, `spawn-at-startup "${CMD}" // start the map`, true],
+        [niri, `spawn-sh-at-startup "${CMD}"`, true],
+        [niri, `spawn-sh-at-startup "echo ${CMD}"`, false],
+        [niri, `spawn-sh-at-startup "${CMD} && true"`, false],
+        [lua, `hl.on("hyprland.start", function() hl.exec_cmd("echo ${CMD}") end)`, false],
+        [lua, `hl.on("hyprland.start", function() hl.exec_cmd("${CMD} --x") end)`, true],
+    ];
+    for (const [extra, text, expected] of cases)
+        assertEqual(go({...extra, configText: `${text}\n`}).present, expected, text);
+});
+test('the marker is a comment of the config format', () => {
+    assertEqual(go({}).marker, MARKER.hash);
+    assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.54.0'}).marker, MARKER.hash);
+    assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.57.0'}).marker, MARKER.lua);
+    assertEqual(go({compositor: 'niri'}).marker, MARKER.kdl);
 });
 
 run();
