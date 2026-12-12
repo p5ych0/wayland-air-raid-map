@@ -15,14 +15,14 @@ const COMPOSITOR_VARIABLE = {
 const escape = text => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 const anyForm = forms => `(?:${forms.map(escape).join('|')})`;
 // Sway: exec or exec_always, then --no-startup-id or nothing, then the path; then only
-// a comment.
-const swayStart = forms => new RegExp(`^\\s*exec(?:_always)?\\s+(?:--no-startup-id\\s+)?${anyForm(forms)}\\s*(?:#.*)?$`);
+// a comment. sh reads # as a comment only after whitespace.
+const swayStart = forms => new RegExp(`^\\s*exec(?:_always)?\\s+(?:--no-startup-id\\s+)?${anyForm(forms)}(?:\\s+#.*)?\\s*$`);
 // hyprland.conf: exec-once = or exec =, then the path; then only a comment.
 const confStart = forms => new RegExp(`^\\s*exec(?:-once)?\\s*=\\s*${anyForm(forms)}\\s*(?:#.*)?$`);
-// niri: the path as the first argument of spawn-at-startup, or as the whole string of
-// spawn-sh-at-startup.
-const kdlStart = forms => new RegExp(`^\\s*(?:spawn-at-startup\\s+"${anyForm(forms)}"(?=$|[\\s;])|` +
-    `spawn-sh-at-startup\\s+"${anyForm(forms)}"\\s*;?\\s*(?://.*)?$)`);
+// niri: the path as the first argument of spawn-at-startup (no shell: argv forms), or
+// as the whole string of spawn-sh-at-startup (sh: shell forms).
+const kdlStart = (argvForms, shForms) => new RegExp(`^\\s*(?:spawn-at-startup\\s+"${anyForm(argvForms)}"(?=$|[\\s;])|` +
+    `spawn-sh-at-startup\\s+"${anyForm(shForms)}"\\s*;?\\s*(?://.*)?$)`);
 // Lua: a whole hyprland.start handler on one line, with the path as the first word of
 // the hl.exec_cmd string. No comment marker and no hl.bind before it.
 function luaStart(forms) {
@@ -36,6 +36,14 @@ function luaStart(forms) {
     };
 }
 const lineTest = regex => line => regex.test(line);
+
+// Block comments are removed before the lines are read; their newlines stay. Strings
+// are not parsed: a false "not present" costs only a second start line.
+const LUA_BLOCK = /--\[(=*)\[[\s\S]*?\]\1\]/g;
+const KDL_BLOCK = /\/\*[\s\S]*?\*\//g;
+const keepNewlines = comment => comment.replace(/[^\n]/g, '');
+const stripBlocks = regex => text => text.replace(regex, keepNewlines);
+const noStrip = text => text;
 
 // The comment line that install.sh --add-start-line writes above the line, in the
 // comment syntax of each config format.
@@ -60,9 +68,11 @@ function usesLua(hyprlandVersion) {
 const inString = cmd => cmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 const singleQuoted = cmd => `'${cmd.replace(/'/g, "'\\''")}'`;
 const inShell = cmd => (/^[A-Za-z0-9_./-]+$/.test(cmd) ? cmd : singleQuoted(cmd));
-// The forms of the path in a Sway or hyprland.conf line: as generated, in single or
-// double quotes, or as it is.
-const shellForms = cmd => [inShell(cmd), singleQuoted(cmd), `"${inString(cmd)}"`, cmd];
+// The forms of the path for sh: as generated, in single or double quotes, or as it is
+// if it needs no quotes. An unquoted path with a space runs another program.
+const shellForms = cmd => [inShell(cmd), singleQuoted(cmd), `"${inString(cmd)}"`, ...(inShell(cmd) === cmd ? [cmd] : [])];
+// The shell forms inside a Lua or KDL string.
+const shellFormsInString = cmd => [inString(inShell(cmd)), inString(singleQuoted(cmd))];
 const CONTROL = /[\x00-\x1f\x7f]/;
 // The Sway and hyprland.conf parsers expand $ and read # as a comment; quotes do not help.
 const PARSER_CHAR = /[$#`]/;
@@ -76,26 +86,26 @@ export function startTarget({compositor, hyprlandVersion = null, home, cmd, conf
     switch (compositor) {
     case 'hyprland':
         if (usesLua(hyprlandVersion)) {
-            return {file: `${configHome}/hypr/hyprland.lua`, matches: luaStart([inString(inShell(cmd)), inString(cmd)]), marker: MARKER.lua,
+            return {file: `${configHome}/hypr/hyprland.lua`, matches: luaStart(shellFormsInString(cmd)), strip: stripBlocks(LUA_BLOCK), marker: MARKER.lua,
                 line: `hl.on("hyprland.start", function() hl.exec_cmd("${inString(inShell(cmd))}") end)`};
         }
-        return {file: `${configHome}/hypr/hyprland.conf`, matches: lineTest(confStart(shellForms(cmd))), marker: MARKER.hash, line: `exec-once = ${inShell(cmd)}`};
+        return {file: `${configHome}/hypr/hyprland.conf`, matches: lineTest(confStart(shellForms(cmd))), strip: noStrip, marker: MARKER.hash, line: `exec-once = ${inShell(cmd)}`};
     case 'sway':
-        return {file: `${configHome}/sway/config`, matches: lineTest(swayStart(shellForms(cmd))), marker: MARKER.hash, line: `exec ${inShell(cmd)}`};
+        return {file: `${configHome}/sway/config`, matches: lineTest(swayStart(shellForms(cmd))), strip: noStrip, marker: MARKER.hash, line: `exec ${inShell(cmd)}`};
     case 'niri':
-        return {file: niriConfig || `${configHome}/niri/config.kdl`, matches: lineTest(kdlStart([inString(cmd)])), marker: MARKER.kdl, line: `spawn-at-startup "${inString(cmd)}"`};
+        return {file: niriConfig || `${configHome}/niri/config.kdl`, matches: lineTest(kdlStart([inString(cmd)], shellFormsInString(cmd))), strip: stripBlocks(KDL_BLOCK), marker: MARKER.kdl, line: `spawn-at-startup "${inString(cmd)}"`};
     default:
         throw new Error(`Unknown compositor: ${compositor}`);
     }
 }
 
-// True if a line of the config is a start line for the path.
-const hasCommand = (configText, matches) => String(configText ?? '').split(/\r?\n/).some(matches);
+// True if a line of the config, without its block comments, is a start line for the path.
+const hasCommand = (configText, {matches, strip}) => strip(String(configText ?? '')).split(/\r?\n/).some(matches);
 
 export function startLine({compositor, hyprlandVersion = null, targetActive, managerEnv = {}, configText = '', home, cmd, configHome, niriConfig}) {
     const variable = COMPOSITOR_VARIABLE[compositor];
     if (targetActive && managerEnv?.[variable])
         return {needed: false, reason: 'graphical-session.target is active; the timer starts with it'};
     const target = startTarget({compositor, hyprlandVersion, home, cmd, configHome, niriConfig});
-    return {needed: true, file: target.file, marker: target.marker, line: target.line, present: hasCommand(configText, target.matches)};
+    return {needed: true, file: target.file, marker: target.marker, line: target.line, present: hasCommand(configText, target)};
 }

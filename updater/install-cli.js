@@ -128,7 +128,8 @@ export async function runCli(argv, {env, runner, procNames, readFile}) {
             const {restored, skipped} = await backend.restore(runner, saved);
             const missing = Object.entries(skipped ?? {});
             if (missing.length > 0) {
-                throw new Error(`saved wallpaper missing for ${missing.map(([output]) => output).join(', ')}: ` +
+                const done = restored?.length ? `restored ${restored.join(', ')}; ` : '';
+                throw new Error(`${done}saved wallpaper missing for ${missing.map(([output]) => output).join(', ')}: ` +
                     `${missing.map(([, path]) => path).join(', ')}`);
             }
             return ok({restored});

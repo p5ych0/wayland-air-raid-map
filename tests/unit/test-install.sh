@@ -412,6 +412,27 @@ $line" "$(cat "$state/start-line")"
 done
 config="$c/home/.config/sway/config"
 
+# A Lua config that ends with a return statement: a line after it is a syntax error.
+new_case lua-return
+config="$c/home/.config/hypr/hyprland.lua"
+line="hl.on(\"hyprland.start\", function() hl.exec_cmd(\"$app/start\") end)"
+mkdir -p "$(dirname "$config")"
+printf 'local M = {}\nreturn M\n-- the end\n\n' > "$config"
+cp "$config" "$c/original"
+printf '%s' "$config" > "$c/startline.file"
+printf '%s' "$line" > "$c/startline.line"
+printf '%s' '-- added by wayland-air-raid-map' > "$c/startline.marker"
+run_install --add-start-line
+check 'lua with a final return: status' 0 "$code"
+check 'lua with a final return: the file is not changed' "$(cat "$c/original")" "$(cat "$config")"
+check_true 'lua with a final return: the message' \
+    grep -qF 'add it before the final return statement in ~/.config/hypr/hyprland.lua' "$c/out"
+check_true 'lua with a final return: the line is printed' grep -qxF "    $line" "$c/out"
+check_true 'lua with a final return: no record' test ! -e "$state/start-line"
+check_true 'lua with a final return: no backup' test ! -e "$config.wayland-air-raid-map.bak"
+check_true 'lua with a final return: the timer starts' grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
+config="$c/home/.config/sway/config"
+
 new_case backup-kept
 mkdir -p "$(dirname "$config")"
 echo 'old backup' > "$config.wayland-air-raid-map.bak"

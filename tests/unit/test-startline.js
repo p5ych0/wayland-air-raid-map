@@ -88,7 +88,8 @@ test('a user-written double-quoted path is present', () => {
     const h = '/home/a b';
     assertEqual(startLine({...base, home: h, cmd: startOf(h), configText: `exec "${startOf(h)}"\n`}).present, true);
     assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.54.0', home: h, cmd: startOf(h), configText: `exec-once = "${startOf(h)}"\n`}).present, true);
-    assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.57.0', home: h, cmd: startOf(h), configText: `hl.on("hyprland.start", function() hl.exec_cmd("${startOf(h)}") end)\n`}).present, true);
+    // In Lua the string goes to sh: a path with a space must be shell-quoted inside it.
+    assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.57.0', home: h, cmd: startOf(h), configText: `hl.on("hyprland.start", function() hl.exec_cmd("'${startOf(h)}'") end)\n`}).present, true);
 });
 test('a generated line is found as present, in every form', () => {
     for (const home of Object.values(odd)) {
@@ -205,8 +206,13 @@ test('cli restore fails with one line when a saved picture is missing', async ()
         readFile: () => '{"backend":"awww","outputs":{"eDP-1":"/etc/hostname","HDMI-A-1":"/media/usb/x.png"}}'});
     assertEqual(r.status, 1, 'a skipped output is a failure');
     assertEqual(r.stdout, '');
-    assertEqual(r.stderr, 'wayland-air-raid-map: saved wallpaper missing for HDMI-A-1: /media/usb/x.png');
+    assertEqual(r.stderr, 'wayland-air-raid-map: restored eDP-1; saved wallpaper missing for HDMI-A-1: /media/usb/x.png');
     assertEqual(runner.calls.some(c => c[0] === 'awww' && c.includes('/etc/hostname')), true, 'the other outputs are restored');
+});
+test('cli restore with no picture left says so', async () => {
+    const r = await runCli(['restore', '/f.json'], opts({SWAYSOCK: '/s'}, [[/^awww img/, {}]], {procNames: new Set(['awww-daemon']),
+        readFile: () => '{"backend":"awww","outputs":{"HDMI-A-1":"/media/usb/x.png"}}'}));
+    assertEqual(r.stderr, 'wayland-air-raid-map: saved wallpaper missing for HDMI-A-1: /media/usb/x.png');
 });
 test('cli restore without a file or with bad JSON fails', async () => {
     assertEqual((await runCli(['restore'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon'])}))).status, 1);
@@ -318,6 +324,37 @@ test('the marker is a comment of the config format', () => {
     assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.54.0'}).marker, MARKER.hash);
     assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.57.0'}).marker, MARKER.lua);
     assertEqual(go({compositor: 'niri'}).marker, MARKER.kdl);
+});
+test('a path that needs shell quoting counts only when it is quoted', () => {
+    const h = '/home/a b';
+    const p = startOf(h);
+    const at = (extra, text) => startLine({...base, ...extra, home: h, cmd: p, configText: `${text}\n`}).present;
+    const lua = {compositor: 'hyprland', hyprlandVersion: '0.57.0'};
+    const conf = {compositor: 'hyprland', hyprlandVersion: '0.54.0'};
+    const niri = {compositor: 'niri'};
+    assertEqual(at({}, `exec ${p}`), false, 'sway, no quotes');
+    assertEqual(at(conf, `exec-once = ${p}`), false, 'conf, no quotes');
+    assertEqual(at(lua, `hl.on("hyprland.start", function() hl.exec_cmd("${p}") end)`), false, 'lua, no shell quotes');
+    assertEqual(at(niri, `spawn-sh-at-startup "${p}"`), false, 'kdl spawn-sh, no shell quotes');
+    assertEqual(at({}, `exec '${p}'`), true, 'sway, single quotes');
+    assertEqual(at({}, `exec "${p}"`), true, 'sway, double quotes');
+    assertEqual(at(niri, `spawn-sh-at-startup "'${p}'"`), true, 'kdl spawn-sh, shell quotes');
+    assertEqual(at(niri, `spawn-at-startup "${p}"`), true, 'kdl spawn: no shell');
+    assertEqual(go({configText: `exec ${CMD}\n`}).present, true, 'a plain path needs no quotes');
+});
+test('sway: # is a comment only after whitespace', () => {
+    assertEqual(go({configText: `exec ${CMD}#x\n`}).present, false);
+    assertEqual(go({configText: `exec ${CMD} #x\n`}).present, true);
+});
+test('a start line inside a block comment is not present', () => {
+    const lua = {compositor: 'hyprland', hyprlandVersion: '0.57.0'};
+    const luaLine = `hl.on("hyprland.start", function() hl.exec_cmd("${CMD}") end)`;
+    const niriLine = `spawn-at-startup "${CMD}"`;
+    assertEqual(go({...lua, configText: `--[[\n${luaLine}\n]]\n`}).present, false, 'lua --[[ ]]');
+    assertEqual(go({...lua, configText: `--[==[\n${luaLine}\n]]\n]==]\n`}).present, false, 'lua --[==[ ]==]');
+    assertEqual(go({...lua, configText: `--[[ old ]]\n${luaLine}\n`}).present, true, 'lua line after a closed block');
+    assertEqual(go({compositor: 'niri', configText: `/*\n${niriLine}\n*/\n`}).present, false, 'kdl /* */');
+    assertEqual(go({compositor: 'niri', configText: `/* old */\n${niriLine}\n`}).present, true, 'kdl line after a closed block');
 });
 
 run();

@@ -317,6 +317,15 @@ adopt_left_pairs() {
     rm -f -- "$START_LEFT"
 }
 
+# ends_with_return <file.lua>: the last line that is not blank and not a -- comment
+# starts with return.
+ends_with_return() {
+    awk '
+        /^[ \t]*$/ || /^[ \t]*--/ { next }
+        { last = $0 }
+        END { exit !(last ~ /^[ \t]*return([^A-Za-z0-9_]|$)/) }' "$1"
+}
+
 # add_start_line <file> <marker> <line>: backs up the config and appends the marker
 # and the line.
 # A missing config is not created: the compositor would then read only this line and
@@ -327,6 +336,12 @@ add_start_line() {
     if [ ! -f "$file" ]; then
         echo "$(show_path "$file") does not exist, so the script did not add the start line."
         echo "Copy the default config of your compositor there, then add this line:"
+        echo "    $line"
+        return 0
+    fi
+    # In Lua, a line after the final return statement is a syntax error.
+    if [[ $file == *.lua ]] && ends_with_return "$file"; then
+        echo "The start line is not added: add it before the final return statement in $(show_path "$file"):"
         echo "    $line"
         return 0
     fi
