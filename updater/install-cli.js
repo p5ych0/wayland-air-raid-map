@@ -21,10 +21,13 @@
 //                       black (cleared), so that the frozen map does not stay.
 //   clear-own [<folder>...]
 //                    -> {cleared}: the second part of restore only, when nothing is saved
-// Success: JSON on stdout, exit 0. Failure: one line on stderr, exit 1.
+//   disabled-pairs   -> the pairs of BACKEND_DISABLED, one "compositor/backend" in a
+//                       line (not JSON): install.sh writes them to APPDIR/disabled-pairs
+//                       for failed.sh
+// Success: JSON on stdout (disabled-pairs: lines), exit 0. Failure: one line on stderr, exit 1.
 import GLib from 'gi://GLib';
 import System from 'system';
-import {coveringPrograms, coverWarnings, detectBackend} from '../backends/index.js';
+import {BACKEND_DISABLED, coveringPrograms, coverWarnings, detectBackend} from '../backends/index.js';
 import {detectCompositor, readMonitors} from '../compositors/index.js';
 import {PIXEL_CAP} from '../core/layout.js';
 import {realRunner} from './command.js';
@@ -177,8 +180,10 @@ export async function runCli(argv, {env, runner, procNames, readFile}) {
             const backend = detectBackend(compositor.name, procNames);
             return ok({cleared: await clearOwn(backend, runner, args)});
         }
+        case 'disabled-pairs':
+            return {status: 0, stdout: [...BACKEND_DISABLED].map(pair => `${pair}\n`).join(''), stderr: ''};
         default:
-            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, startline-for <command>, banner-sizes, save, restore <file> or clear-own.`);
+            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, startline-for <command>, banner-sizes, save, restore <file>, clear-own or disabled-pairs.`);
         }
     } catch (e) {
         return fail(messageOf(e));

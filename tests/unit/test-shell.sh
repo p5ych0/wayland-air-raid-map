@@ -111,6 +111,20 @@ hyprctl [hyprpaper] [wallpaper] [DP-3, $tmp/app/banner-1920x1080.png, cover]
 hyprctl [hyprpaper] [wallpaper] [DP-4, $tmp/app/banner.png, contain]" "$(calls)"
 mv "$tmp/monitors-two.txt" "$tmp/monitors.txt"
 
+# The install writes the pairs of BACKEND_DISABLED (backends/index.js) next to the
+# banner. failed.sh does not use a pair that is turned off: hyprpaper on Hyprland would
+# get the banner every 30 s, with flicker, over the wallpaper of the user.
+echo 'hyprland/hyprpaper' > "$tmp/app/disabled-pairs"
+run_failed "hyprpaper" "$tmp/app/banner.png" "${hypr_env[@]}"
+check "failed.sh skips hyprpaper while hyprland/hyprpaper is turned off" "0|" "$(cat "$tmp/code")|$(calls)"
+run_failed "awww-daemon hyprpaper" "$tmp/app/banner.png" "${hypr_env[@]}"
+check "failed.sh still uses awww while hyprland/hyprpaper is turned off" \
+    "awww [img] [--resize] [no] [--fill-color] [0e1722] [--transition-type] [none] [$tmp/app/banner.png]" "$(calls)"
+echo 'sway/awww' > "$tmp/app/disabled-pairs"
+run_failed "awww-daemon" "$tmp/app/banner.png" SWAYSOCK="$tmp/sway.sock"
+check "failed.sh skips awww on Sway while sway/awww is turned off" "0|" "$(cat "$tmp/code")|$(calls)"
+rm "$tmp/app/disabled-pairs"
+
 run_failed "hyprpaper" /b/banner.png SWAYSOCK="$tmp/sway.sock"
 check "failed.sh with hyprpaper on sway does nothing" "0|" "$(cat "$tmp/code")|$(calls)"
 

@@ -138,6 +138,11 @@ test('cli detect: swaybg or hyprpaper next to awww is a warning, not a failure',
     assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww', covers: ['swaybg']});
     assertEqual(/^wayland-air-raid-map: warning: swaybg runs too: /.test(r.stderr), true, r.stderr);
 });
+test('cli disabled-pairs gives BACKEND_DISABLED for failed.sh', async () => {
+    const r = await runCli(['disabled-pairs'], opts({}, []));
+    assertEqual(r.status, 0);
+    assertEqual(r.stdout, 'hyprland/hyprpaper\n');
+});
 test('cli detect without compositor fails on stderr', async () => {
     const r = await runCli(['detect'], opts({}, []));
     assertEqual(r.status, 1);

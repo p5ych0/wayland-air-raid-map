@@ -663,6 +663,9 @@ install_program() {
     done
     cp "$SOURCE/start.sh.in" "$NEW/start"
     chmod 755 "$NEW/start"
+    # The pairs of BACKEND_DISABLED (backends/index.js), one in a line: failed.sh does not
+    # use them. One source of truth for the updater and the failure banner.
+    cli disabled-pairs > "$NEW/disabled-pairs"
     # hyprpaper has no fill color ("contain" fills with black), so failed.sh shows a
     # banner of the full monitor size with "cover": draw one for each monitor size.
     # hyprpaper runs only on Hyprland; awww has a fill color.

@@ -53,19 +53,29 @@ running() {
     return 1
 }
 
-for pair in awww-daemon:awww swww-daemon:swww; do
-    if running "${pair%%:*}"; then
-        message=$("${pair##*:}" img --resize no --fill-color 0e1722 --transition-type none "$banner" 2>&1) ||
-            fail "${pair##*:} img failed: $(oneline "$message")"
-        exit 0
-    fi
-done
+# disabled <compositor/backend>: the install wrote the pairs of BACKEND_DISABLED
+# (backends/index.js) next to the banner, one in a line. A pair that is turned off is not
+# used: the updater refuses it, so a banner there would replace the wallpaper of the user
+# at each failed run.
+disabled() {
+    [ -f "${banner%/*}/disabled-pairs" ] && grep -qxF "$1" "${banner%/*}/disabled-pairs"
+}
+
+if ! disabled "$compositor/awww"; then
+    for pair in awww-daemon:awww swww-daemon:swww; do
+        if running "${pair%%:*}"; then
+            message=$("${pair##*:}" img --resize no --fill-color 0e1722 --transition-type none "$banner" 2>&1) ||
+                fail "${pair##*:} img failed: $(oneline "$message")"
+            exit 0
+        fi
+    done
+fi
 
 # hyprpaper has no fill color: "contain" fills the rest of the monitor with black. The
 # install draws banner-<W>x<H>.png next to the banner for each monitor size (physical
 # pixels after rotation), so show that file with "cover". A monitor without such a file
 # (added after the install) gets the small banner with "contain".
-if [ "$compositor" = hyprland ] && running hyprpaper; then
+if [ "$compositor" = hyprland ] && ! disabled hyprland/hyprpaper && running hyprpaper; then
     case $banner in
         *,*) fail "the banner path has a comma: $banner" 2 ;;
     esac

@@ -398,6 +398,12 @@ background color `#0e1722`:
   and `failed.sh` shows it with `cover` ([`docs/decisions/2026-12-12-backend-update-method.md`](../../decisions/2026-12-12-backend-update-method.md)). While the pair is turned off,
   Hyprland uses awww, which has a fill color.
 
+The script does not use a pair of `BACKEND_DISABLED`: the install writes
+the pairs to `~/.local/share/wayland-air-raid-map/disabled-pairs`, one
+`compositor/backend` in a line (`install-cli.js disabled-pairs`), and
+`failed.sh` skips a pair that is listed there. So while hyprpaper on Hyprland
+is turned off, a failed run does not put the banner on hyprpaper.
+
 The service has `After=wayland-air-raid-map-failed.service`, with no `Wants=`
 or `Requires=`. A next run waits for a queued or running banner job, so the
 banner cannot replace the next map.

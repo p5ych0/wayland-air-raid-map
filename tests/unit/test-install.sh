@@ -56,7 +56,7 @@ case \$2 in
         dir=\$(dirname "\$3"); : > "\$3"; shift 3
         for size in "\$@"; do : > "\$dir/banner-\$size.png"; done
         exit 0 ;;
-    */updater/install-cli.js) ;;
+    */updater/install-cli.js) [ "\$3" != disabled-pairs ] || exec "$real_gjs" "\$@" ;;
     *) exit 9 ;;
 esac
 case \$3 in
@@ -365,8 +365,9 @@ new_case install
 run_install
 check 'install: status' 0 "$code"
 check 'install copies only runtime files, and draws the small banner' \
-    'LICENSE backends banner.png compositors core failed.sh start updater' \
+    'LICENSE backends banner.png compositors core disabled-pairs failed.sh start updater' \
     "$(cd "$app" && echo *)"
+check 'install writes the turned-off pairs for failed.sh' 'hyprland/hyprpaper' "$(cat "$app/disabled-pairs" 2>&1)"
 check 'install on Sway: no monitor sizes, no full-size banners' \
     "gjs -m $app.new/updater/banner.js $app.new/banner.png" \
     "$(grep -e 'banner-sizes' -e 'banner.js' "$c/log")"
