@@ -101,7 +101,24 @@ case " $* " in
             echo "$code" > "$FAKE/nested.code"
         fi
         [ ! -e "$FAKE/reload.fail" ] ;;
-    *" start wayland-air-raid-map.timer "*) [ ! -e "$FAKE/start.fail" ] ;;
+    *" start wayland-air-raid-map.timer "*)
+        [ ! -e "$FAKE/start.fail" ] || exit 1
+        # track: the timer is active after a start, until a stop.
+        [ ! -e "$FAKE/track" ] || : > "$FAKE/timer.active"
+        # start.term: the start works, then install.sh gets SIGTERM (once).
+        if [ -e "$FAKE/start.term" ]; then
+            rm -f "$FAKE/start.term"
+            kill -TERM "$PPID"
+        fi ;;
+    *" stop "*wayland-air-raid-map.timer*)
+        [ ! -e "$FAKE/track" ] || rm -f "$FAKE/timer.active"
+        # Did the stop of the three units come before the recovery changed the files?
+        if [[ " $* " == *" wayland-air-raid-map.timer wayland-air-raid-map.service wayland-air-raid-map-failed.service "* ]]; then
+            # The new units: there, and without the "# old unit" line of a test.
+            timer=$HOME/.config/systemd/user/wayland-air-raid-map.timer
+            if [ -e "$timer" ] && ! grep -qx '# old unit' "$timer"; then : > "$FAKE/stop.saw-units"; fi
+            [ ! -e "$HOME/.local/share/wayland-air-raid-map/start" ] || : > "$FAKE/stop.saw-program"
+        fi ;;
     *" show-environment "*)
         [ ! -e "$FAKE/no-systemd" ] || exit 1
         for file in "$FAKE"/manager.*; do
@@ -419,6 +436,47 @@ check 'a failed timer start restores the old units' '' "$(diff -r "$c/units-befo
 check_true 'a failed timer start leaves no old program' test ! -e "$app.old"
 check 'a failed timer start leaves no unit copies' '' "$(find "$state" "$units" -name '*old*' -o -name '*.new' 2>&1)"
 check_true 'a failed timer start: message' grep -qxF 'The install failed. The previous install is back.' "$c/err"
+
+# SIGTERM right after the timer starts, before the install is complete: the recovery
+# stops the units first, then deletes them. Nothing stays active.
+new_case term-after-start-first
+: > "$c/track"
+: > "$c/start.term"
+run_install
+check 'TERM after the start, first install: status' 143 "$code"
+stop_all='systemctl --user stop wayland-air-raid-map.timer wayland-air-raid-map.service wayland-air-raid-map-failed.service'
+check 'TERM after the start, first install: the start, then the stop of the three units' \
+    "systemctl --user start wayland-air-raid-map.timer
+$stop_all" "$(grep -A1 -xF 'systemctl --user start wayland-air-raid-map.timer' "$c/log")"
+check_true 'TERM after the start, first install: the stop comes before the units are deleted' test -e "$c/stop.saw-units"
+check_true 'TERM after the start, first install: the stop comes before the program is deleted' test -e "$c/stop.saw-program"
+check 'TERM after the start, first install: no unit is left' '' "$(find "$units" -name 'wayland-air-raid-map*' 2>&1)"
+check_true 'TERM after the start, first install: no program is left' test ! -e "$app"
+check_true 'TERM after the start, first install: nothing is active' test ! -e "$c/timer.active"
+check 'TERM after the start, first install: no start after the stop' '' \
+    "$(sed -n "\|^$stop_all\$|,\$p" "$c/log" | grep -xF 'systemctl --user start wayland-air-raid-map.timer')"
+
+# The same in an update: the stop comes before the restore, and the old timer runs again.
+new_case term-after-start-update
+: > "$c/track"
+run_install
+for unit in "$units"/wayland-air-raid-map*; do echo '# old unit' >> "$unit"; done
+cp -R "$units" "$c/units-before"
+: > "$app/marker"
+: > "$c/start.term"
+: > "$c/log"
+run_install
+check 'TERM after the start, update: status' 143 "$code"
+check_true 'TERM after the start, update: the stop comes before the restore' test -e "$c/stop.saw-units"
+check_true 'TERM after the start, update: the old program is back' test -e "$app/marker"
+check 'TERM after the start, update: the old units are back' '' "$(diff -r "$c/units-before" "$units" 2>&1)"
+check 'TERM after the start, update: the stop, then the old timer starts again at the end' \
+    "$stop_all
+systemctl --user start wayland-air-raid-map.timer" \
+    "$(grep -E '^systemctl --user (stop wayland-air-raid-map.timer wayland|start wayland-air-raid-map.timer)' "$c/log" | tail -n 2)"
+check 'TERM after the start, update: the last systemctl call starts the timer' \
+    'systemctl --user start wayland-air-raid-map.timer' "$(grep '^systemctl' "$c/log" | tail -n 1)"
+check_true 'TERM after the start, update: the timer is active' test -e "$c/timer.active"
 
 new_case failed-first-install
 : > "$c/reload.fail"
