@@ -240,9 +240,16 @@ the first install.
 The uninstall:
 
 1. Stops and disables the timer.
-2. Puts back the wallpaper that awww showed before the first install.
-3. Removes the start lines that `--add-start-line` added.
-4. Deletes the program, the units, the cache, the state, and the pictures.
+2. Puts back the wallpaper that awww showed before the first install: the
+   picture, or the color of a new `awww-daemon`.
+3. Fills each monitor that still shows the map with black.
+4. Removes the start lines that `--add-start-line` added.
+5. Deletes the program, the units, the cache, the state, and the pictures.
+
+The uninstall prints what it did, for example
+`Restored the saved wallpaper on DP-1.`,
+`Cleared HDMI-A-1: it showed the map.`, or
+`Nothing was saved; cleared the map from DP-1.`
 
 If the uninstall cannot put back your wallpaper, it keeps the saved
 wallpaper in `~/.local/state/wayland-air-raid-map-saved-wallpaper.json`. If
