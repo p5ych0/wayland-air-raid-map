@@ -13,11 +13,16 @@
 //
 // gjs -m tests/leak/summarize.js --soak [--final] <soak-dir>
 //   Reads the output folder of tests/leak/soak.sh: info.txt (one "role <name>
-//   <compositor> <backend> <updater|control> <seconds> <period>" line for each role),
+//   <compositor> <backend> <updater|control|updater-only> <seconds> <period>" line for
+//   each role),
 //   host-load.tsv, and a folder for each role with samples.tsv, runs.tsv (updater) or
 //   sets.tsv (control), journal.txt and soak-info.txt.
 //   A pair is <p>-updater and <p>-control. A control without an updater (for example
-//   hyprpaper-control) is information only: its numbers are printed, not judged.
+//   hyprpaper-control) is information only: its numbers are printed, not judged, and its
+//   data problems are WARNING lines. An updater-only role (the 1-hour run of another pair)
+//   has no control: it gets the data checks and check 4; the numbers of its wallpaper
+//   program are printed, with a REVIEW line for 1 % of one core or more, or a PSS rise
+//   above 1 unit.
 //   The soak is over when the file "done" exists, or with --final. Before that, the
 //   verdicts use the data so far, and the coverage of the planned time is not judged
 //   ("PENDING" lines).
@@ -26,9 +31,10 @@
 //   Check 4 (each updater role): no gap between run starts above 90 s (with the gaps
 //   from the first sample to the first run and from the last run to the last sample);
 //   at least 90 % of the runs that 30 s steps allow (one run of slack); MemoryPeak for
-//   every run; the MemoryPeak trend is less than 1 % of the mean peak per 100 runs; the
-//   CPU time of all runs is less than 1 % of the time. Each run that did not succeed is
-//   a REVIEW line: its cause must be known. REVIEW does not change the exit status.
+//   every run; CPUUsageNSec for every run; the MemoryPeak trend is less than 1 % of the
+//   mean peak per 100 runs; the CPU time of all runs is less than 1 % of the time;
+//   journal.txt has lines. Each run that did not succeed is a REVIEW line: its cause
+//   must be known. REVIEW does not change the exit status.
 //   Check 5 (each pair; the samples of the wallpaper program, every 60 s, up to the
 //   shorter of the two roles): the wallpaper program runs with one PID in both roles
 //   for the whole soak; the PSS plateau rule: the largest PSS in the second half after
@@ -38,9 +44,13 @@
 //   The trends of PSS, anonymous PSS, shmem PSS and RSS are printed; an added PSS trend
 //   in the second half above 1 unit per day (337.5 KB/h) is a REVIEW line. The picture
 //   changes of the updater (a new inode of a picture file after a run) and the sets of
-//   the control are counted; a difference of more than 10 % is a REVIEW line.
+//   the control are counted: the updater changes its picture at least 10 times per hour;
+//   at most 1 % of the control sets fail; the good control sets are 90 % to 110 % of the
+//   picture changes. While the soak runs, the last rule gives REVIEW lines, not
+//   verdicts: the files of a VM come every 5 minutes, so a control can be behind.
 //
-// Exit status: 0 if every check passes, 1 if a check fails, 2 for a usage error.
+// Exit status: 0 if every check passes, 1 if a check fails, 2 for a usage error or
+// unreadable data.
 import GLib from 'gi://GLib';
 import System from 'system';
 
@@ -74,6 +84,12 @@ let failed = false;
 function verdict(ok, text) {
     if (!ok) failed = true;
     print(`${ok ? 'PASS' : 'FAIL'}: ${text}`);
+}
+
+// A verdict for a role that is information only: a problem is a WARNING line.
+function warnOrVerdict(info, ok, text) {
+    if (info && !ok) print(`WARNING: ${text}`);
+    else verdict(ok, text);
 }
 
 function runMany(path, peakLimit) {
@@ -146,7 +162,9 @@ const EXPECT_SLACK_S = 90;      // the last sample can be up to one step early
 const UNIT_KB = 8100;           // one 1920x1080 RGBA picture buffer
 const RISE_LIMIT_UNITS = 1;     // the added rise of the PSS plateau
 const SLOPE_REVIEW_KB_H = UNIT_KB / 24;  // 1 unit per day
-const SETS_REVIEW_SHARE = 0.1;  // updater picture changes against control sets
+const SETS_SHARE = 0.1;         // the good control sets against the updater picture changes
+const MIN_CHANGES_PER_H = 10;   // picture changes of the updater per hour
+const MAX_FAILED_SETS = 0.01;   // the share of control sets that fail
 const MIN_TREND_RUNS = 100;    // while the soak runs, the MemoryPeak trend waits for these runs
 const SERVICE = 'wayland-air-raid-map.service';
 const FAILED = 'wayland-air-raid-map-failed.service';
@@ -161,7 +179,7 @@ function pendingLine(text) {
 function readInfo(dir) {
     const roles = [];
     for (const line of readText(file(dir, 'info.txt')).split('\n')) {
-        const m = /^role (\S+) (\S+) (\S+) (updater|control) (\d+) (\d+)$/.exec(line.trim());
+        const m = /^role (\S+) (\S+) (\S+) (updater|control|updater-only) (\d+) (\d+)$/.exec(line.trim());
         if (m) roles.push({name: m[1], compositor: m[2], backend: m[3], role: m[4], planned: Number(m[5]), period: Number(m[6])});
     }
     if (roles.length === 0) throw new Error(`${dir}/info.txt: no role lines`);
@@ -178,20 +196,20 @@ function loadRole(dir, info) {
 }
 
 // The data checks of one role: the sample gaps, and at the end the planned time.
-function dataChecks(role, final) {
+function dataChecks(role, final, info) {
     const times = role.samples.map(s => s.epoch);
     const gap = maxGap(times);
     const last = role.samples.length ? role.samples[role.samples.length - 1].elapsed_s : 0;
     print(`  ${role.name}: ${role.samples.length} samples, largest gap ${gap} s, last sample at ${last} s ` +
         `(${hms(last)} of ${hms(role.planned)} planned)`);
     if (role.samples.length < 2) {
-        if (final) verdict(false, `data: ${role.name}: at least 2 samples`);
+        if (final) warnOrVerdict(info, false, `data: ${role.name}: at least 2 samples`);
         else pendingLine(`data: ${role.name}: fewer than 2 samples so far`);
         return false;
     }
-    verdict(gap <= MAX_SAMPLE_GAP_S, `data: ${role.name}: no gap between samples above ${MAX_SAMPLE_GAP_S} s (largest ${gap} s)`);
+    warnOrVerdict(info, gap <= MAX_SAMPLE_GAP_S, `data: ${role.name}: no gap between samples above ${MAX_SAMPLE_GAP_S} s (largest ${gap} s)`);
     if (final)
-        verdict(last >= role.planned - EXPECT_SLACK_S, `data: ${role.name}: the samples cover the planned ${role.planned} s (${last} s)`);
+        warnOrVerdict(info, last >= role.planned - EXPECT_SLACK_S, `data: ${role.name}: the samples cover the planned ${role.planned} s (${last} s)`);
     else if (last < role.planned - EXPECT_SLACK_S)
         pendingLine(`data: ${role.name}: ${hms(last)} of ${hms(role.planned)} so far`);
     return true;
@@ -220,8 +238,10 @@ function runChecks(role, final) {
     const meanPeak = measured.length ? mean(peaksMb) : NaN;
     const trend = measured.length >= 2 ? slope(measured.map((r, i) => i + 1), peaksMb) * 100 : NaN;
     const perHour = measured.length >= 2 ? slope(measured.map(r => hours(r.start_epoch - starts[0])), peaksMb) : NaN;
-    const cpuTotal = runs.reduce((a, r) => a + (Number(r.cpu_ns) || 0) / 1e9, 0);
-    const busiest = maxBy(runs, r => Number(r.cpu_ns) || 0);
+    // A missing CPUUsageNSec ("[not set]" or empty) is not 0: the CPU data is missing.
+    const timed = runs.filter(r => typeof r.cpu_ns === 'number');
+    const cpuTotal = timed.reduce((a, r) => a + r.cpu_ns / 1e9, 0);
+    const busiest = maxBy(runs, r => (typeof r.cpu_ns === 'number' ? r.cpu_ns : 0));
     const longest = maxBy(runs, r => Number(r.seconds) || 0);
     print(`  runs: ${runs.length} (${fixed(runs.length / expectedRuns * 100)} % of ${fixed(expectedRuns, 0)} possible in ` +
         `${runTime} s); success: ${runs.length - bad.length}; failure banner runs: ${banners.length}; ` +
@@ -231,6 +251,8 @@ function runChecks(role, final) {
     if (bad.length > 20) print(`  ... and ${bad.length - 20} more`);
     if (measured.length < runs.length)
         print(`  MemoryPeak is not set for ${runs.length - measured.length} of ${runs.length} runs`);
+    if (timed.length < runs.length)
+        print(`  CPUUsageNSec is not set for ${runs.length - timed.length} of ${runs.length} runs`);
     if (measured.length) {
         print(`  MemoryPeak MB (the cgroup: with the page cache of the run): max ${fixed(Math.max(...peaksMb))}, ` +
             `mean ${fixed(meanPeak)}, min ${fixed(Math.min(...peaksMb))}; ` +
@@ -244,13 +266,13 @@ function runChecks(role, final) {
     }
     for (const [h, block] of blocks)
         print(`    hours ${h}-${h + 3}: ${block.length} runs, mean peak ${fixed(mean(block.map(r => Number(r.peak_bytes) / 1048576)))} MB, ` +
-            `mean CPU ${fixed(mean(block.map(r => (Number(r.cpu_ns) || 0) / 1e9)), 3)} s`);
+            `mean CPU ${fixed(mean(block.filter(r => typeof r.cpu_ns === 'number').map(r => r.cpu_ns / 1e9)), 3)} s`);
     print(`  peak trend: ${fixed(trend, 2)} MB per 100 runs (${fixed(trend / meanPeak * 100, 3)} % of the mean), ` +
         `${fixed(perHour, 3)} MB per hour`);
     print(`  CPU: total ${fixed(cpuTotal)} s in ${runTime} s (${fixed(cpuTotal / runTime * 100, 3)} % of one core); ` +
         `max one run ${fixed((Number(busiest.cpu_ns) || 0) / 1e9, 2)} s; longest run ${fixed(Number(longest.seconds), 2)} s`);
     const messages = new Map();
-    let journalLines = 0;
+    let journalLines = 0, journalError = 'journal missing';
     try {
         for (const line of readText(file(role.dir, 'journal.txt')).split('\n')) {
             if (!line.trim()) continue;
@@ -263,6 +285,7 @@ function runChecks(role, final) {
             }
         }
     } catch (e) {
+        journalError = `journal missing: ${e.message}`;
         print(`  journal.txt: ${e.message}`);
     }
     print(`  journal: ${journalLines} lines; updater messages: ${[...messages.values()].reduce((a, b) => a + b, 0)}`);
@@ -274,6 +297,10 @@ function runChecks(role, final) {
         `${role.name}: at least ${MIN_RUN_SHARE * 100} % of the possible runs, with one run of slack ` +
         `(${runs.length} of ${fixed(expectedRuns, 1)})`);
     verdict(measured.length === runs.length, `${role.name}: systemd records MemoryPeak for every run`);
+    verdict(timed.length === runs.length, `${role.name}: systemd records CPUUsageNSec for every run` +
+        (timed.length === runs.length ? '' : ` (CPU data missing for ${runs.length - timed.length} of ${runs.length} runs)`));
+    verdict(journalLines > 0, `${role.name}: journal.txt has the journal of the updater units` +
+        (journalLines > 0 ? '' : ` (${journalError})`));
     // A trend of a few runs says nothing: while the soak runs, it waits for 100 runs.
     if (!final && measured.length < MIN_TREND_RUNS)
         pendingLine(`${role.name}: the MemoryPeak trend waits for ${MIN_TREND_RUNS} runs (${measured.length} so far)`);
@@ -365,9 +392,18 @@ function pairChecks(updater, control, final) {
     const goodSets = sets.filter(s => s.status === 0).length;
     print(`  picture changes up to ${hms(cut)}: ${updater.name} ${changes} (new picture files after a run), ` +
         `${control.name} ${sets.length} sets (${sets.length - goodSets} failed)`);
-    if (sets.length > 0 && Math.abs(changes - sets.length) > SETS_REVIEW_SHARE * sets.length)
-        print(`REVIEW: ${updater.name}: the picture changes (${changes}) differ from the control sets ` +
-            `(${sets.length}) by more than ${SETS_REVIEW_SHARE * 100} %`);
+    const minChanges = Math.floor(MIN_CHANGES_PER_H * hours(cut));
+    verdict(changes >= minChanges, `${updater.name}: the updater changes its picture at least ${MIN_CHANGES_PER_H} times ` +
+        `per hour (${changes} changes, at least ${minChanges} in ${hms(cut)})`);
+    const failedSets = sets.length - goodSets;
+    verdict(failedSets <= MAX_FAILED_SETS * sets.length, `${updater.name}: at most ${MAX_FAILED_SETS * 100} % of the ` +
+        `control sets fail (${failedSets} of ${sets.length})`);
+    // The files of a VM come every 5 minutes: while the soak runs, the counts can differ.
+    const countLine = (ok, text) => (final ? verdict(ok, text) : !ok && print(`REVIEW: ${text}`));
+    countLine(goodSets >= (1 - SETS_SHARE) * changes, `${updater.name}: the control has at least ` +
+        `${Math.round((1 - SETS_SHARE) * 100)} % of the picture changes of the updater in good sets (${goodSets} of ${changes})`);
+    countLine(goodSets <= (1 + SETS_SHARE) * changes, `${updater.name}: the good control sets are at most ` +
+        `${Math.round((1 + SETS_SHARE) * 100)} % of the picture changes of the updater (${goodSets} of ${changes})`);
     verdict(u.restarts === 0 && c.restarts === 0 && u.alive === u.samples && c.alive === c.samples,
         `${updater.name}: ${updater.daemon} runs with one PID in this role and in the control for the whole soak`);
     const added = u.rise - c.rise;
@@ -386,6 +422,23 @@ function pairChecks(updater, control, final) {
     verdict(u.cpuShare < 1, `${updater.name}: ${updater.daemon} uses less than 1 % of one core on average ` +
         `(${fixed(u.cpuShare, 3)} %)`);
     if (!final) pendingLine(`${updater.name}: check 5 uses ${hms(cut)} so far`);
+}
+
+// An updater-only role: the numbers of its wallpaper program, with no control.
+function aloneRole(role) {
+    const lastElapsed = role.samples[role.samples.length - 1].elapsed_s;
+    print(`${role.name}: the wallpaper program, with no control (updater-only role)`);
+    const r = daemonSummary(role, lastElapsed, Math.min(3600, lastElapsed / 10));
+    if (!r) {
+        print(`  fewer than 2 samples with ${role.daemon}`);
+        return;
+    }
+    print(`INFO: ${role.name}: ${role.daemon} PSS rise ${fixed(r.rise, 0)} KB (${fixed(r.rise / UNIT_KB, 2)} units), ` +
+        `trend ${fixed(r.pss)} KB/h, CPU ${fixed(r.cpuShare, 3)} % of one core, PID changes ${r.restarts}`);
+    if (!(r.cpuShare < 1))
+        print(`REVIEW: ${role.name}: ${role.daemon} uses 1 % of one core or more (${fixed(r.cpuShare, 3)} %)`);
+    if (r.rise > RISE_LIMIT_UNITS * UNIT_KB)
+        print(`REVIEW: ${role.name}: ${role.daemon} PSS rises by more than ${RISE_LIMIT_UNITS} unit with no control`);
 }
 
 // A control without an updater: information only.
@@ -424,10 +477,15 @@ function soak(dir, forceFinal) {
     const aborted = file(dir, 'aborted');
     if (exists(aborted)) print(`  aborted: ${readText(aborted).trim()}`);
     verdict(!exists(aborted), 'data: soak.sh did not stop early (no aborted file)');
-    const ready = new Map(roles.map(r => [r.name, dataChecks(r, final)]));
+    const isInfo = r => r.role === 'control' && !roles.some(u => u.name === r.name.replace(/-control$/, '-updater'));
+    const ready = new Map(roles.map(r => [r.name, dataChecks(r, final, isInfo(r))]));
     print('');
-    for (const role of roles.filter(r => r.role === 'updater' && ready.get(r.name))) {
+    for (const role of roles.filter(r => r.role !== 'control' && ready.get(r.name))) {
         runChecks(role, final);
+        print('');
+    }
+    for (const role of roles.filter(r => r.role === 'updater-only' && ready.get(r.name))) {
+        aloneRole(role);
         print('');
     }
     for (const updater of roles.filter(r => r.role === 'updater')) {
@@ -442,7 +500,7 @@ function soak(dir, forceFinal) {
         else pendingLine(`${updater.name}: check 5 waits for the samples of both roles`);
         print('');
     }
-    for (const role of roles.filter(r => r.role === 'control' && !roles.some(u => u.name === r.name.replace(/-control$/, '-updater')))) {
+    for (const role of roles.filter(isInfo)) {
         if (ready.get(role.name)) infoRole(role);
         print('');
     }

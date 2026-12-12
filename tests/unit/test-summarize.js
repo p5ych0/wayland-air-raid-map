@@ -53,6 +53,13 @@ test('a run that the time limit of run-many.sh stopped (exit 124) fails the exit
     assertEqual(result.status, 1, 'exit status');
 });
 
+test('a peak that climbs fails the trend check of run-many', () => {
+    const rows = Array.from({length: 200}, (_, i) => `${i + 1} ${72000 + 20 * i} 0.17 0.02 0`);
+    const result = summarize({'leak.txt': rows.join('\n')}, ['@/leak.txt']);
+    assertEqual(verdictOf(result, 'the peak trend is less than 1 % of the mean peak per 100 runs'), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
 test('a peak above --peak-limit fails, and a run of 1 s of CPU time fails', () => {
     const result = summarize({'leak.txt': ['1 72000 0.17 0.02 0', '2 130000 0.90 0.10 0'].join('\n')},
         ['--peak-limit', '122880', '@/leak.txt']);
@@ -75,39 +82,53 @@ const START = 1797000000;
 // sample every 60 s, an updater run every 30 s with a new picture at every second run, a
 // control set every 60 s, all with flat memory. done: the file "done" (the soak is over).
 // samplesHours: the time that the samples cover (default: hours). info: a role
-// hyprpaper-control (information only) with these options. Options of each role:
-// pss: KB added to the PSS, a function of the time in s; cpu: the CPU share of one core
-// of the wallpaper program; pid: the PID, a function of the time in s.
+// hyprpaper-control (information only) with these options. alone: a role niri-updater
+// (updater-only: no control) with these options. noControl: no role sway-control.
+// Options of each role: pss: KB added to the PSS, a function of the time in s; cpu: the
+// CPU share of one core of the wallpaper program; pid: the PID, a function of the time in
+// s; skipSample: true for the times in s that have no sample.
 // Options of the updater role: bad: the indexes of runs that fail; journal: the text of
-// journal.txt; changeEvery: a new picture every n runs (default 2).
-function soakFiles({updater = {}, control = {}, info = null, hours = 4, samplesHours = hours, done = true} = {}) {
+// journal.txt (null: no file); changeEvery: a new picture every n runs (default 2);
+// peak: the MemoryPeak in bytes of run n; cpuNs: the CPUUsageNSec of run n; skipRun: true
+// for the indexes of runs that are not there.
+// Options of the control role: setEvery: the seconds between two sets (default 60);
+// badSet: true for the set numbers that fail.
+const JOURNAL = '2026-12-12T00:00:15.000000+00:00 host systemd[400]: Started wayland-air-raid-map.service.\n';
+function soakFiles({updater = {}, control = {}, info = null, alone = null, noControl = false, hours = 4,
+    samplesHours = hours, done = true} = {}) {
     const seconds = hours * 3600, covered = samplesHours * 3600;
     const files = {};
-    const roles = [['sway-updater', 'sway', 'awww', 'updater', 60, updater], ['sway-control', 'sway', 'awww', 'control', 60, control]];
+    const roles = [['sway-updater', 'sway', 'awww', 'updater', 60, updater]];
+    if (!noControl) roles.push(['sway-control', 'sway', 'awww', 'control', 60, control]);
     if (info) roles.push(['hyprpaper-control', 'hyprland', 'hyprpaper', 'control', 30, info]);
+    if (alone) roles.push(['niri-updater', 'niri', 'awww', 'updater-only', 60, alone]);
     files['info.txt'] = [`start ${START} 2026-12-12T00:00:00+00:00, ${seconds} s, repo /repo, commit 0000000`,
         ...roles.map(([name, comp, backend, role, period]) => `role ${name} ${comp} ${backend} ${role} ${seconds} ${period}`),
         'host: 16 CPUs'].join('\n');
     files['host-load.tsv'] = tsv(['epoch', 'load1', 'load5', 'load15', 'mem_available_kb'],
         Array.from({length: 10}, (_, i) => [START + i * 60, 1.5, 1.5, 1.5, 20000000]));
     for (const [name, , , role, period, options] of roles) {
-        const {pss = () => 0, cpu = 0.002, pid = () => 4242, bad = [], journal = '', changeEvery = 2} = options;
+        const {pss = () => 0, cpu = 0.002, pid = () => 4242, bad = [], journal = JOURNAL, changeEvery = 2,
+            peak = () => 40 * 1048576, cpuNs = () => 150000000, skipRun = () => false, skipSample = () => false,
+            setEvery = period, badSet = () => false} = options;
         const samples = [], runs = [], sets = [];
         for (let t = 0; t <= covered; t += 60) {
+            if (skipSample(t)) continue;
             samples.push([START + t, t, pid(t), 60000 + pss(t), 40000 + pss(t), 15000, 90000 + pss(t),
                 (cpu * t).toFixed(2), 1.2, 3000000, 0]);
         }
-        if (role === 'updater') {
+        if (role.startsWith('updater')) {
             for (let n = 0, t = 15; t <= covered - 15; t += 30, n++) {
+                if (skipRun(n)) continue;
                 runs.push([START + t, 'wayland-air-raid-map.service', `run-${n}`, bad.includes(n) ? 'exit-code' : 'success',
-                    bad.includes(n) ? 1 : 0, '0.300', 40 * 1048576, 0, 150000000,
+                    bad.includes(n) ? 1 : 0, '0.300', peak(n), 0, cpuNs(n),
                     `picture-1920x1080@1.png:${1000 + Math.floor(n / changeEvery)}`]);
             }
             files[`${name}/runs.tsv`] = tsv(RUN_COLUMNS, runs);
-            files[`${name}/journal.txt`] = journal;
+            if (journal !== null) files[`${name}/journal.txt`] = journal;
         } else {
-            for (let n = 1, t = 0; t < covered; t += period, n++)
-                sets.push([START + t, n, 0, 120, '/run/user/2000/soak-control/picture-1920x1080@1.png']);
+            for (let n = 1, t = 0; t < covered; t += setEvery, n++)
+                sets.push([START + t, n, badSet(n) ? 1 : 0, 120, '/run/user/2000/soak-control/picture-1920x1080@1.png']);
             files[`${name}/sets.tsv`] = tsv(SET_COLUMNS, sets);
         }
         files[`${name}/samples.tsv`] = tsv(SAMPLE_COLUMNS, samples);
@@ -197,11 +218,147 @@ test('a failed run and an updater message are REVIEW lines, not failures', () =>
     assertEqual(result.status, 0, 'exit status');
 });
 
-test('picture changes that differ from the control sets by more than 10 % are a REVIEW line', () => {
+const AT_LEAST_90 = 'sway-updater: the control has at least 90 % of the picture changes of the updater in good sets';
+const AT_MOST_110 = 'sway-updater: the good control sets are at most 110 % of the picture changes of the updater';
+const RATE = 'sway-updater: the updater changes its picture at least 10 times per hour';
+const FAILED_SETS = 'sway-updater: at most 1 % of the control sets fail';
+
+test('at the end, too few good control sets fail check 5; while the soak runs, they are a REVIEW line', () => {
     const same = soak();
-    assertTrue(!same.lines.some(line => line.startsWith('REVIEW: sway-updater: the picture changes')), same.output);
-    const more = soak({updater: {changeEvery: 1}});
-    assertTrue(more.lines.some(line => line.startsWith('REVIEW: sway-updater: the picture changes')), more.output);
+    assertEqual(verdictOf(same, AT_LEAST_90), 'PASS');
+    assertEqual(verdictOf(same, AT_MOST_110), 'PASS');
+    // 1 set in 70 s: about 86 % of the picture changes.
+    const few = soak({control: {setEvery: 70}});
+    assertEqual(verdictOf(few, AT_LEAST_90), 'FAIL');
+    assertEqual(few.status, 1, 'exit status');
+    const running = soak({control: {setEvery: 70}, done: false});
+    assertTrue(running.lines.some(line => line.startsWith(`REVIEW: ${AT_LEAST_90}`)), running.output);
+    assertEqual(fails(running).length, 0, `FAIL lines in:\n${running.output}`);
+});
+
+test('at the end, too many control sets fail check 5', () => {
+    // 1 set in 40 s: 150 % of the picture changes.
+    const result = soak({control: {setEvery: 40}});
+    assertEqual(verdictOf(result, AT_MOST_110), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('fewer than 10 picture changes per hour fail check 5, also with no control set', () => {
+    // One picture for the whole soak, and a control with no set: 1 change and 0 sets.
+    const result = soak({updater: {changeEvery: 100000}, control: {setEvery: 1e9}});
+    assertEqual(verdictOf(result, RATE), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+    const normal = soak();
+    assertEqual(verdictOf(normal, RATE), 'PASS');
+});
+
+test('more than 1 % of failed control sets fail check 5', () => {
+    const result = soak({control: {badSet: n => n % 50 === 0}});
+    assertEqual(verdictOf(result, FAILED_SETS), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+    assertEqual(verdictOf(soak({control: {badSet: n => n % 200 === 0}}), FAILED_SETS), 'PASS');
+});
+
+test('a run with no CPUUsageNSec fails check 4: the CPU data is missing', () => {
+    for (const value of ['[not set]', '']) {
+        const result = soak({updater: {cpuNs: n => (n === 7 ? value : 150000000)}});
+        assertEqual(verdictOf(result, 'sway-updater: systemd records CPUUsageNSec for every run'), 'FAIL');
+        assertTrue(result.output.includes('CPU data missing for 1 of'), result.output);
+        assertEqual(result.status, 1, 'exit status');
+    }
+});
+
+test('a run with no MemoryPeak fails check 4', () => {
+    const result = soak({updater: {peak: n => (n === 3 ? '[not set]' : 40 * 1048576)}});
+    assertEqual(verdictOf(result, 'sway-updater: systemd records MemoryPeak for every run'), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('a MemoryPeak that climbs fails check 4', () => {
+    // 2 % of the mean per 100 runs.
+    const result = soak({updater: {peak: n => Math.round(40 * 1048576 * (1 + n / 5000))}});
+    assertEqual(verdictOf(result, 'sway-updater: the MemoryPeak trend is less than 1 %'), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('runs that use 1 % of the time or more fail check 4', () => {
+    const result = soak({updater: {cpuNs: () => 310000000}});
+    assertEqual(verdictOf(result, 'sway-updater: the CPU time of all runs is less than 1 % of the time'), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('a gap in the runs fails the gap check and the share check of check 4', () => {
+    const result = soak({updater: {skipRun: n => n >= 100 && n < 200}});
+    assertEqual(verdictOf(result, 'sway-updater: no gap between run starts above 90 s'), 'FAIL');
+    assertEqual(verdictOf(result, 'sway-updater: at least 90 % of the possible runs'), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('an updater role with no run fails check 4', () => {
+    const result = soak({updater: {skipRun: () => true}});
+    assertEqual(verdictOf(result, 'sway-updater: the timer runs the updater'), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('a missing or empty journal.txt fails check 4', () => {
+    for (const journal of [null, '']) {
+        const result = soak({updater: {journal}});
+        assertEqual(verdictOf(result, 'sway-updater: journal.txt has the journal of the updater units'), 'FAIL');
+        assertTrue(result.output.includes('journal missing'), result.output);
+        assertEqual(result.status, 1, 'exit status');
+    }
+});
+
+test('a sample with no wallpaper program fails check 5', () => {
+    const result = soak({updater: {pid: t => (t === 7200 ? 0 : 4242)}});
+    assertEqual(verdictOf(result, 'sway-updater: awww-daemon runs with one PID'), 'FAIL');
+    assertTrue(result.output.includes('samples without awww-daemon: 1'), result.output);
+});
+
+test('a gap between samples above 150 s fails the data check', () => {
+    const result = soak({updater: {skipSample: t => t > 3600 && t < 3900}});
+    assertEqual(verdictOf(result, 'data: sway-updater: no gap between samples above 150 s'), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('an updater role with no control role fails', () => {
+    const result = soak({noControl: true});
+    assertEqual(verdictOf(result, 'sway-updater: a control role sway-control'), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('at the end, a role with fewer than 2 samples fails', () => {
+    const files = soakFiles();
+    files['sway-control/samples.tsv'] = tsv(SAMPLE_COLUMNS, []);
+    const result = summarize(files, ['--soak', '@']);
+    assertEqual(verdictOf(result, 'data: sway-control: at least 2 samples'), 'FAIL');
+    assertEqual(verdictOf(result, 'sway-updater: check 5 has the samples of both roles'), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('the data gaps of an information role are a WARNING line, not a failure', () => {
+    const result = soak({info: {skipSample: t => t > 3600 && t < 3900}, hours: 4});
+    assertTrue(result.lines.some(line => line.startsWith('WARNING: data: hyprpaper-control: no gap between samples above 150 s')),
+        result.output);
+    assertTrue(!result.lines.some(line => /^FAIL: data: hyprpaper-control/.test(line)), result.output);
+    assertEqual(result.status, 0, `exit status; output:\n${result.output}`);
+    const empty = soakFiles({info: {}});
+    empty['hyprpaper-control/samples.tsv'] = tsv(SAMPLE_COLUMNS, []);
+    const none = summarize(empty, ['--soak', '@']);
+    assertTrue(none.lines.some(line => line.startsWith('WARNING: data: hyprpaper-control: at least 2 samples')), none.output);
+    assertEqual(none.status, 0, `exit status; output:\n${none.output}`);
+});
+
+test('an updater-only role gets check 4 and the numbers of the wallpaper program, with no control', () => {
+    const result = soak({alone: {}});
+    assertEqual(fails(result).length, 0, `FAIL lines in:\n${result.output}`);
+    assertEqual(verdictOf(result, 'niri-updater: no gap between run starts above 90 s'), 'PASS');
+    assertTrue(result.lines.some(line => line.startsWith('INFO: niri-updater: awww-daemon PSS rise')), result.output);
+    assertTrue(!result.lines.some(line => line.includes('niri-control')), result.output);
+    assertEqual(result.status, 0, 'exit status');
+    const busy = soak({alone: {cpu: 0.012}});
+    assertTrue(busy.lines.some(line => line.startsWith('REVIEW: niri-updater: awww-daemon uses 1 % of one core or more')),
+        busy.output);
 });
 
 test('an added PSS trend of more than 1 unit per day in the second half is a REVIEW line', () => {
@@ -224,6 +381,105 @@ test('an aborted soak fails', () => {
     const result = summarize(files, ['--soak', '@']);
     assertEqual(verdictOf(result, 'data: soak.sh did not stop early'), 'FAIL');
     assertEqual(result.status, 1, 'exit status');
+});
+
+// tests/leak/soak-report.sh with no argument, on a made-up output folder: out/soak-latest
+// (soakFiles), and out/niri/soak-latest if niri is given. lock: out/soak.lock has the PID
+// of this test (the soak runs). niriLock: the same for out/niri. timer: the fake systemctl
+// says that the timer of the niri run is active.
+const REPORT = GLib.filename_from_uri(
+    GLib.Uri.resolve_relative(import.meta.url, '../leak/soak-report.sh', GLib.UriFlags.NONE))[0];
+const SELF = String(new Gio.Credentials().get_unix_pid());
+
+function report(files, {lock = false, niri = null, niriLock = false, timer = false} = {}) {
+    const dir = GLib.dir_make_tmp('air-raid-report-XXXXXX');
+    try {
+        const put = (base, entries) => {
+            for (const [name, text] of Object.entries(entries)) {
+                const target = GLib.build_filenamev([base, name]);
+                GLib.mkdir_with_parents(GLib.path_get_dirname(target), 0o700);
+                GLib.file_set_contents(target, text);
+            }
+        };
+        put(`${dir}/out/soak-1`, files);
+        GLib.spawn_command_line_sync(`ln -s soak-1 ${dir}/out/soak-latest`);
+        if (lock) GLib.file_set_contents(`${dir}/out/soak.lock`, `${SELF}\n`);
+        if (niri) {
+            put(`${dir}/out/niri/soak-2`, niri);
+            GLib.spawn_command_line_sync(`ln -s soak-2 ${dir}/out/niri/soak-latest`);
+            if (niriLock) GLib.file_set_contents(`${dir}/out/niri/soak.lock`, `${SELF}\n`);
+        }
+        GLib.mkdir_with_parents(`${dir}/bin`, 0o700);
+        GLib.file_set_contents(`${dir}/bin/systemctl`, `#!/bin/bash
+case "$*" in
+    *is-active*) ${timer ? 'echo active' : 'echo inactive; exit 3'} ;;
+    *list-timers*) echo "Sat 2026-12-12 05:30:00 UTC 2h left - - wayland-air-raid-map-soak-niri.timer wayland-air-raid-map-soak-niri.service" ;;
+    *) exit 1 ;;
+esac
+`);
+        GLib.spawn_command_line_sync(`chmod 755 ${dir}/bin/systemctl`);
+        const launcher = new Gio.SubprocessLauncher({
+            flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE,
+        });
+        launcher.setenv('SOAK_REPORT_OUT', `${dir}/out`, true);
+        launcher.setenv('PATH', `${dir}/bin:${GLib.getenv('PATH')}`, true);
+        const process = launcher.spawnv(['bash', REPORT]);
+        const [, output] = process.communicate_utf8(null, null);
+        return {status: process.get_exit_status(), output, lines: output.split('\n')};
+    } finally {
+        removeTree(dir);
+    }
+}
+
+// A 1-hour niri-updater soak folder.
+function niriFiles({done = true} = {}) {
+    const files = soakFiles({alone: {}, noControl: true, hours: 1, done});
+    // Only the niri role: drop sway-updater.
+    files['info.txt'] = files['info.txt'].split('\n').filter(line => !line.startsWith('role sway-')).join('\n');
+    for (const name of Object.keys(files)) if (name.startsWith('sway-')) delete files[name];
+    return files;
+}
+
+test('soak-report.sh exits 0 after the end with no FAIL line', () => {
+    const r = report(soakFiles());
+    assertTrue(r.lines.some(line => line.startsWith('# state: ended')), r.output);
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+});
+
+test('soak-report.sh exits 1 for a FAIL line, also while the soak runs', () => {
+    const climb = {updater: {pss: t => Math.round(3 * UNIT * t / (4 * 3600))}};
+    assertEqual(report(soakFiles(climb)).status, 1, 'after the end');
+    assertEqual(report(soakFiles({...climb, done: false}), {lock: true}).status, 1, 'while the soak runs');
+    const aborted = soakFiles({done: false});
+    aborted.aborted = 'soak.sh stopped at 2026-12-12T03:00:00+00:00, exit status 143\n';
+    assertEqual(report(aborted).status, 1, 'aborted');
+});
+
+test('soak-report.sh exits 2 while the soak runs with no FAIL line', () => {
+    const r = report(soakFiles({hours: 24, samplesHours: 3, done: false}), {lock: true});
+    assertTrue(r.lines.some(line => line.startsWith('# state: running')), r.output);
+    assertTrue(r.lines.some(line => line.startsWith('PENDING')), r.output);
+    assertEqual(r.status, 2, `exit status; output:\n${r.output}`);
+});
+
+test('soak-report.sh exits 3 when the soak stopped with no end record, and judges the data as final', () => {
+    const r = report(soakFiles({hours: 24, samplesHours: 3, done: false}));
+    assertTrue(r.output.includes('the soak stopped without an end record'), r.output);
+    assertTrue(r.lines.some(line => line.startsWith('FAIL: data: sway-updater: the samples cover the planned 86400 s')), r.output);
+    assertTrue(!r.lines.some(line => line.startsWith('PENDING')), r.output);
+    assertEqual(r.status, 3, `exit status; output:\n${r.output}`);
+});
+
+test('soak-report.sh also reports the 1-hour niri run', () => {
+    const both = report(soakFiles(), {niri: niriFiles()});
+    assertTrue(both.lines.some(line => line.startsWith('PASS: niri-updater: no gap between run starts')), both.output);
+    assertEqual(both.status, 0, `exit status; output:\n${both.output}`);
+    const running = report(soakFiles(), {niri: niriFiles({done: false}), niriLock: true});
+    assertEqual(running.status, 2, `exit status; output:\n${running.output}`);
+    const scheduled = report(soakFiles(), {timer: true});
+    assertTrue(scheduled.output.includes('the niri run is scheduled'), scheduled.output);
+    assertEqual(scheduled.status, 2, `exit status; output:\n${scheduled.output}`);
+    assertEqual(report(soakFiles()).status, 0, 'no niri run and no timer');
 });
 
 await run();
