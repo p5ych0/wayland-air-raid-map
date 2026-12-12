@@ -36,17 +36,18 @@ not start a second wallpaper program.
 | Sway | 1.12 | Supported and tested | Not supported |
 | niri | 26.04 | Supported and tested | Not supported |
 
-We tested with these Arch Linux packages of December 2026: awww 0.12.1,
-hyprpaper 0.8.5, GJS 1.90.2, and systemd 262. The updater also accepts the
-old name of awww, `swww`.
+We tested with Arch Linux packages of December 2026. The versions were
+awww 0.12.1, hyprpaper 0.8.5, GJS 1.90.2, and systemd 262. The updater also
+accepts `swww`, the old name of awww.
 
-The tests ran in disposable test machines: Sway and niri in a Podman
-container, and Hyprland in a QEMU/KVM virtual machine. All checks pass for
+The tests ran in disposable test machines. Sway and niri ran in a Podman
+container. Hyprland ran in a QEMU/KVM virtual machine. All checks pass for
 the pairs sway/awww, hyprland/awww, and niri/awww. In each pair, 100 picture
-changes in a row showed no black, empty, or background frame. The details
-are in
-[docs/decisions/2026-12-12-test-environment.md](docs/decisions/2026-12-12-test-environment.md)
-and
+changes in a row showed no black, empty, or background frame.
+
+The test machines are in
+[docs/decisions/2026-12-12-test-environment.md](docs/decisions/2026-12-12-test-environment.md).
+The results are in
 [docs/decisions/2026-12-12-backend-update-method.md](docs/decisions/2026-12-12-backend-update-method.md).
 
 ### hyprpaper on Hyprland: turned off
@@ -66,8 +67,12 @@ To use awww on Hyprland:
 
 1. Install awww: `sudo pacman -S --needed awww`.
 2. Start `awww-daemon` from your Hyprland config.
-3. Start it now with `hyprctl eval 'hl.exec_cmd("awww-daemon")'`.
-   On Hyprland older than 0.55, use `hyprctl dispatch exec awww-daemon`.
+3. Start `awww-daemon` now. The command depends on your config file:
+   - `hyprland.lua`: `hyprctl eval 'hl.exec_cmd("awww-daemon")'`
+   - `hyprland.conf`: `hyprctl dispatch exec awww-daemon`
+
+   Hyprland 0.55 and newer reads `hyprland.lua`. With that file,
+   `hyprctl dispatch` takes a Lua expression.
 4. Run `./install.sh` again.
 
 When `awww-daemon` and `hyprpaper` both run, the updater uses awww.
@@ -92,8 +97,14 @@ Use awww instead:
 ```
 
 On Hyprland and niri, step 2 tells you to remove the line that starts
-swaybg. Step 3 stops swaybg with `pkill -x swaybg`, and then starts
-`awww-daemon`.
+swaybg. Step 3 gives the commands for your compositor:
+
+| Compositor | Step 3 commands |
+|---|---|
+| Sway | `swaymsg reload`, then `swaymsg exec awww-daemon` |
+| Hyprland with `hyprland.lua` | `pkill -x swaybg`, then `hyprctl eval 'hl.exec_cmd("awww-daemon")'` |
+| Hyprland with `hyprland.conf` | `pkill -x swaybg`, then `hyprctl dispatch exec awww-daemon` |
+| niri | `pkill -x swaybg`, then `niri msg action spawn -- awww-daemon` |
 
 mpvpaper and wpaperd are also not supported.
 
@@ -129,8 +140,8 @@ sudo pacman -S --needed gjs libsoup3 pango gobject-introspection-runtime util-li
 ```
 
 **Fedora, Debian, and Ubuntu are not tested.** The install knows their
-package names, so that Sway users there can install. awww is not packaged
-there. Build it from [its source](https://codeberg.org/LGFae/awww).
+package names, so Sway users on these systems can use it. These systems have
+no awww package. Build awww from [its source](https://codeberg.org/LGFae/awww).
 
 ## Install
 
@@ -155,8 +166,8 @@ journalctl --user -u wayland-air-raid-map.service -n 20
 
 ### The start line
 
-The install starts the timer now. It also finds out if the timer starts at
-your next login without a change to your config.
+The install starts the timer now. It also checks whether the timer starts at
+your next login.
 
 - If `graphical-session.target` is active and has the variables of your
   compositor, no start line is necessary. The install prints
@@ -205,8 +216,9 @@ config and `hyprland.conf`:
 - It does not create a config file that does not exist.
 
 The install does not edit `hyprland.lua` or the niri `config.kdl`. For these
-files, it prints the line. Add the line at the top level of the file, outside
-any function or block. The uninstall does not remove a line that you add.
+files, it prints the line. Add the line at the top level (outside any
+function, block or comment). The uninstall does not remove a line that you
+add by hand.
 
 ### Update
 
@@ -255,14 +267,17 @@ is the start line, and only with `--add-start-line`.
 These paths are the defaults. If you set `XDG_DATA_HOME`, `XDG_CONFIG_HOME`,
 `XDG_STATE_HOME`, or `XDG_CACHE_HOME`, the program uses those folders.
 
-The start command imports the variables of your session
-(`WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP`, `HYPRLAND_INSTANCE_SIGNATURE`,
-`SWAYSOCK`, and `NIRI_SOCKET`) into the systemd user manager. Then it starts
-the timer.
+The start command gives the variables of your session to the systemd user
+manager. It imports each of these variables that your session has:
+`WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP`, `HYPRLAND_INSTANCE_SIGNATURE`,
+`SWAYSOCK`, and `NIRI_SOCKET`. It removes the compositor socket variables
+that your session does not have from the user manager. Then it starts the
+timer.
 
-While the timer runs, each run shows the map on each monitor. A wallpaper
-that you set with `awww img` stays only until the next run. To use your own
-wallpaper again, uninstall the program.
+While the timer runs, each run checks the file that awww shows on each
+monitor. If a monitor shows another file, the run shows the map there again.
+So a wallpaper that you set with `awww img` stays only until the next run.
+To use your own wallpaper again, uninstall the program.
 
 ## What the picture shows
 
@@ -331,7 +346,8 @@ niri. On niri, layout 3 used a portrait output, not a rotation.
   The picture has no animation and no sound.
 - **Delay.** The timer starts a run 30 seconds after the start of the last
   run. A change in the NEPTUN data shows within 30 seconds plus the time of
-  one run. On a slow network, the requests can add up to 15 seconds.
+  one run. On a slow network, each request can take up to 15 seconds
+  (the time limit of a request).
 - **Picture changes.** The status time changes each minute, so the picture
   changes at least once a minute. awww shows each new picture with no
   transition.
@@ -344,9 +360,10 @@ niri. On niri, layout 3 used a portrait output, not a rotation.
 
 ### Resource use
 
-We measured these values on a Fedora 44 laptop (Intel Core i7-11850H) with
-1,000 runs against a local fixture server. The laptop also ran a desktop and
-other work. The details are in
+We measured these values with 1,000 runs against a local fixture server.
+The machine was a Dell Precision 7560 laptop with an Intel Core i7-11850H
+and Fedora 44. The laptop also ran the KDE Plasma desktop and other work.
+The details are in
 [docs/decisions/2026-12-12-resources.md](docs/decisions/2026-12-12-resources.md).
 
 - At 1920×1080, a run uses a median of 0.21 s of CPU time, and 0.39 s at
@@ -355,11 +372,11 @@ other work. The details are in
 - At the size cap, a run uses a median of 0.55 s of CPU time. Its peak
   memory is 134,572 KB or less. The memory limit is 200 MB.
 - At the size cap, 3.4 % of the runs used 1 s or more of CPU time, at most
-  1.08 s. Other work on the loaded laptop made these runs slower. The CPU
+  1.08 s. The probable cause is other work on the loaded laptop. The CPU
   limit does not change. This follows the decision of the GNOME owner of
   24 October 2026.
-- After 1,000 runs, the program has the same files as after 10 runs. No
-  updater process stays after a run.
+- The program folders have the same entries after run 1,000 as after
+  run 10. No updater process stays after the runs.
 - The service limits each run to 300 MB of memory and 25 seconds.
 
 The 24-hour runs with the real timer against NEPTUN measure the memory and
