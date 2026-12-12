@@ -42,6 +42,8 @@ function listDir(folder) {
 // A container is a folder: its name is the folder; it runs until the file "halted" is
 // there. A VM is a sleep process (the QEMU pid file) and a folder $FAKE/vm-<port> (its /out).
 const RUN = `#!/bin/bash
+# run.sh can outlive soak.sh (SIGTERM during a slow start): soakWith stops it.
+echo $$ >> "$FAKE/writers"
 role=$(basename "$WAYLAND_TEST_OUT")
 behavior=$(cat "$FAKE/behavior-$role")
 mkdir -p "$WAYLAND_TEST_OUT"
@@ -79,6 +81,9 @@ esac
         echo "sampler end" >> "$out/sampler.log"
     fi
 ) > /dev/null 2>&1 &
+# The sampler outlives run.sh, as in a real machine: soakWith stops it before it deletes
+# the folder.
+echo $! >> "$FAKE/writers"
 `;
 
 const PODMAN = `#!/bin/bash
@@ -159,6 +164,12 @@ function soakWith(behaviors, {env = {}, signalAfter = null} = {}) {
     } finally {
         // The fake QEMU processes of the test.
         GLib.spawn_command_line_sync(`sh -c 'cat "${dir}"/fake/vm-*.pid 2> /dev/null | xargs -r kill 2> /dev/null; true'`);
+        // The fake run.sh and its samplers can still write to the folder (soak.sh stopped
+        // early): stop them, and wait until they are gone (deadline 5 s), so that removeTree does not
+        // race a write that creates a file again.
+        GLib.spawn_command_line_sync(`bash -c 'pids=$(cat "${dir}/fake/writers" 2> /dev/null); [ -n "$pids" ] || exit 0
+            kill $pids 2> /dev/null
+            for ((i = 0; i < 100; i++)); do kill -0 $pids 2> /dev/null || exit 0; sleep 0.05; done; exit 1'`);
         removeTree(dir);
     }
 }
@@ -265,7 +276,15 @@ test('SIGTERM stops every machine and writes the file aborted', () => {
 // every 2 s (the InvocationID is the time / 2) that has ended; the picture file is in the
 // fake runtime folder. pgrep gives the fake daemon PID; its smaps_rollup and stat are in the
 // fake proc folder.
+// The clock is fake too: date reads the milliseconds in $FAKE_CLOCK, and sleep adds its
+// time to them and returns at once. With the real clock, a pass of the loop that took
+// longer than SOAK_TICK put the sample schedule behind the clock for good, and the control
+// then skipped its sets (a set waits while a sample is due): the number of sets depended on
+// the load of the host.
 const SAMPLER_FAKES = {
+    date: 'ms=$(cat "$FAKE_CLOCK"); PATH=${PATH#*:} exec date -d "@$((ms / 1000)).$(printf %03d $((ms % 1000)))" "$@"',
+    sleep: `ms=$(awk -v s="$1" 'BEGIN { printf "%d", s * 1000 }')
+        echo $(($(cat "$FAKE_CLOCK") + ms)) > "$FAKE_CLOCK.tmp" && mv -f "$FAKE_CLOCK.tmp" "$FAKE_CLOCK"`,
     id: 'echo 2000',
     getent: 'echo "tester:x:2000:2000::$HOME_DIR:/bin/bash"',
     runuser: 'shift 5; while [[ $1 == *=* ]]; do shift; done; exec "$@"',
@@ -304,13 +323,14 @@ function samplerWith(role, backend, {target = null, fakes = {}, env = {}, second
         write(`${dir}/a.png`, 'picture a');
         write(`${dir}/b.png`, 'picture b');
         GLib.mkdir_with_parents(`${dir}/out`, 0o700);
+        GLib.file_set_contents(`${dir}/clock`, `${Math.floor(GLib.get_real_time() / 1000)}\n`);
         if (target !== null) GLib.file_set_contents(`${dir}/out/target`, `${target}\n`);
         GLib.file_set_contents(`${dir}/out/session.env`, `WAYLAND_DISPLAY=wayland-1\0XDG_RUNTIME_DIR=${dir}/runtime\0`);
         const launcher = new Gio.SubprocessLauncher({
             flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE,
         });
         const settings = {
-            PATH: `${dir}/bin:${GLib.getenv('PATH')}`, HOME_DIR: dir, FAKE_LOG: `${dir}/calls`,
+            PATH: `${dir}/bin:${GLib.getenv('PATH')}`, HOME_DIR: dir, FAKE_LOG: `${dir}/calls`, FAKE_CLOCK: `${dir}/clock`,
             CONTROL_DIR: `${dir}/runtime/soak-control`,
             SOAK_OUT: `${dir}/out`, SOAK_PROC: `${dir}/proc`, SOAK_RUNTIME: `${dir}/runtime`,
             SOAK_CURSOR_DIR: dir, SOAK_POWEROFF: '0', SOAK_TICK: '1', SOAK_SAMPLE: '1', SOAK_SETTLE: '0', ...env,
@@ -369,7 +389,8 @@ test('the sampler writes journal-user-end.txt before the line "sampler end"', ()
 test('the awww control sets the two pictures in turn through one stable file', () => {
     const r = samplerWith('control', 'awww');
     assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
-    assertTrue(r.sets.length >= 3, `sets: ${r.sets.length}; output:\n${r.output}`);
+    // The fake clock: one pass of the loop at 0, 1, 2 and 3 s, each with a set.
+    assertEqual(r.sets.length, 4, `sets: ${r.sets.length}; output:\n${r.output}`);
     assertTrue(r.sets.every(s => s[2] === '0' && s[4].endsWith('/soak-control/picture-1920x1080@1.png')), `sets: ${r.sets}`);
     const commands = r.calls.filter((_, i) => i % 2 === 0);
     const sums = r.calls.filter((_, i) => i % 2 === 1);
@@ -381,20 +402,26 @@ test('the awww control sets the two pictures in turn through one stable file', (
 });
 
 test('a control with a target sets a picture as many times as the target says', () => {
-    // The period of 1 s would give 4 or 5 sets in 4 s.
+    // The period of 1 s would give 4 sets in 4 s.
     const r = samplerWith('control', 'awww', {target: 2});
     assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
     assertEqual(r.sets.length, 2, `sets: ${r.sets}`);
 });
 
 test('a control takes no sample less than SOAK_SETTLE s after a set', () => {
-    // The fake awww maps a picture buffer for 0.5 s (a PSS of 99999 KB).
+    // The fake awww maps a picture buffer (a PSS of 99999 KB) for 0.5 s of the fake clock:
+    // the fake sleep unmaps it when the clock passes that time.
     const awww = SAMPLER_FAKES.awww + `
         rollup="$SOAK_PROC/777/smaps_rollup"
-        cp "$rollup" "$rollup.normal" 2> /dev/null
+        [ -e "$rollup.normal" ] || cp "$rollup" "$rollup.normal"
         printf 'Rss: 99999 kB\\nPss: 99999 kB\\nPss_Anon: 0 kB\\nPss_File: 0 kB\\nPss_Shmem: 99999 kB\\n' > "$rollup"
-        ( sleep 0.5; cp "$rollup.normal" "$rollup" ) > /dev/null 2>&1 &`;
-    const r = samplerWith('control', 'awww', {fakes: {awww}, env: {SOAK_SAMPLE: '3', SOAK_SETTLE: '1'}, seconds: 7});
+        echo $(($(cat "$FAKE_CLOCK") + 500)) > "$FAKE_CLOCK.unmap"`;
+    const sleep = SAMPLER_FAKES.sleep + `
+        if [ -e "$FAKE_CLOCK.unmap" ] && [ "$(cat "$FAKE_CLOCK")" -ge "$(cat "$FAKE_CLOCK.unmap")" ]; then
+            cp "$SOAK_PROC/777/smaps_rollup.normal" "$SOAK_PROC/777/smaps_rollup"
+            rm -f "$FAKE_CLOCK.unmap"
+        fi`;
+    const r = samplerWith('control', 'awww', {fakes: {awww, sleep}, env: {SOAK_SAMPLE: '3', SOAK_SETTLE: '1'}, seconds: 7});
     assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
     assertTrue(r.sets.length >= 2, `sets: ${r.sets.length}`);
     assertTrue(r.samples.length >= 2 && r.samples.every(s => s[3] === '60000'), `PSS of the samples: ${r.samples.map(s => s[3])}`);
@@ -403,7 +430,7 @@ test('a control takes no sample less than SOAK_SETTLE s after a set', () => {
 test('the hyprpaper control uses a new file for each change and deletes the old one', () => {
     const r = samplerWith('control', 'hyprpaper');
     assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
-    assertTrue(r.sets.length >= 3, `sets: ${r.sets.length}`);
+    assertEqual(r.sets.length, 4, `sets: ${r.sets.length}`);
     const files = r.sets.map(s => s[4]);
     assertEqual(new Set(files).size, files.length, `a new name for each set: ${files}`);
     const commands = r.calls.filter(c => c.startsWith('hyprpaper '));
