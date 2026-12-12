@@ -64,13 +64,15 @@ test('swww binary name', async () => {
 });
 test('restore skips missing files', async () => {
     const r = fakeRunner([[/^awww img/, OK]]);
-    await awww.restore(r, {outputs: {A: '/nonexistent/x.png'}});
+    const result = await awww.restore(r, {outputs: {A: '/nonexistent/x.png'}});
     assertEqual(r.calls.length, 0);
+    assertDeepEqual(result, {restored: [], skipped: {A: '/nonexistent/x.png'}});
 });
 test('restore shows existing files only', async () => {
     const existing = GLib.build_filenamev([dir, 'fixtures', 'awww-query.txt']);
     const r = fakeRunner([[/^awww img/, OK]]);
-    await awww.restore(r, {outputs: {A: existing, B: '/nonexistent/x.png'}});
+    const result = await awww.restore(r, {outputs: {A: existing, B: '/nonexistent/x.png'}});
+    assertDeepEqual(result, {restored: ['A'], skipped: {B: '/nonexistent/x.png'}}, 'the skipped output is reported');
     assertDeepEqual(r.calls, [['awww', 'img', '-o', 'A', '--resize', 'crop', '--transition-type', 'none', existing]]);
 });
 

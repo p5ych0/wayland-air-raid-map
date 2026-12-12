@@ -299,6 +299,14 @@ In ~/.config/sway/config, remove the "output * bg" line and add:
 Reload Sway, then run ./install.sh again.
 ```
 
+Note (install.sh, Task 10): the steps also start awww-daemon now, because
+`exec` lines run only at login. For Sway: `swaymsg reload`, then
+`swaymsg exec awww-daemon`. For Hyprland and niri: `pkill -x swaybg`, then
+the start command. Hyprland with `hyprland.lua` (0.55 and newer):
+`hyprctl eval 'hl.exec_cmd("awww-daemon")'`, because `hyprctl dispatch` takes a
+Lua expression there. Hyprland with `hyprland.conf`:
+`hyprctl dispatch exec awww-daemon`. niri: `niri msg action spawn -- awww-daemon`.
+
 The script shows the line for the compositor and the config file of the user
 (section 4.2). It does not change the config. Before the update, the user
 can save the current picture with the same `awww img` command.
@@ -341,13 +349,17 @@ The GNOME spec, section 5.7, applies, with these changes:
   when the compositor socket is gone (section 5.4, step 0).
 
 **Failure banner:** the `OnFailure=` unit runs a POSIX shell script. It does
-not start GJS. It finds the backend again and shows the banner from the
-GNOME version (1200×360) in the center of each monitor, on the map background
-color `#0e1722`:
+not start GJS. The script finds the backend again and shows the banner from
+the GNOME version (1200×360) in the center of each monitor, on the map
+background color `#0e1722`:
 
 - awww: `--resize no --fill-color 0e1722`.
 - hyprpaper: `contain`. The builder checks the fill color. If hyprpaper fills
   with black, the install script draws a banner for each monitor size.
+
+The service has `After=wayland-air-raid-map-failed.service`, with no `Wants=`
+or `Requires=`. A next run waits for a queued or running banner job, so the
+banner cannot replace the next map.
 
 ### 5.8 Startup and the start line
 
@@ -357,37 +369,73 @@ session.
 1. Find the compositor from its environment variable.
 2. If `graphical-session.target` is active, and the compositor variable is in
    `systemctl --user show-environment`, no start line is necessary. The
-   script says so.
+   script says so. The script reads the environment before it imports the
+   session variables (section 5.9), because the import can add the compositor
+   variable. The import records the names that the manager did not have
+   before in `~/.local/state/wayland-air-raid-map/imported-vars`. The
+   session does not give them, so a later install counts them as absent.
+   Uninstall deletes the record.
 3. Else, the script shows the start line for that compositor and version
    (section 4.2), with the config file path. Example for Sway:
 
    ```
-   Add this line to ~/.config/sway/config, then reload Sway:
+   Add this line to ~/.config/sway/config. It starts the map at each login (the timer runs now):
        exec ~/.local/share/wayland-air-raid-map/start
    ```
 
-4. If the config file already has the line, the script says so and shows
-   nothing more.
-5. With `--add-start-line`, the script appends the line to the config file.
-   It writes a backup first and tells the user the backup path. Uninstall
-   removes the line only if the script added it.
+4. If a line-based config file (the Sway config or `hyprland.conf`) already
+   has the line, the script says so and shows nothing more. The path counts
+   only as the program of a start line. The script joins continued lines as
+   the parser does. Sway (`sway/config.c`, `getline_with_cont`): a line that
+   ends with `\` goes on in the next line, unless the line starts with `#` in
+   column 1. `hyprland.conf` (hyprlang `src/config.cpp`, `getNextLine`): a line
+   that ends with `\` goes on, also a comment. A line that ends with `\` and
+   CR does not go on. The script does not look for
+   the line in `hyprland.lua` or the niri `config.kdl`: it always prints the
+   line, with "If <file> already starts the map, you need not add it again."
+5. With `--add-start-line`, the script appends the line to a line-based
+   config file only: the Sway config and `hyprland.conf`. The option is the
+   request of the user: the script adds the line when it is not present, also
+   when step 2 finds that no line is necessary. It writes a backup
+   first and tells the user the backup path. Each addition has its own marker
+   comment, and uninstall removes the line only if the script added it. If the
+   last line of the file goes on in the next line (the rule of step 4), the
+   script does not append: it prints the line, and the user adds it on its own
+   line. The script does not edit
+   `hyprland.lua` or the niri `config.kdl`: it prints the line, and the user
+   adds it at the top level. The uninstall does not remove a line that the user
+   adds by hand.
 6. The script starts the timer now, so the user does not need to log out.
+   The script decides (steps 1, 2 and 4) before it imports the session
+   variables. It prints or adds the line (steps 3 and 5) after the timer
+   starts, so a failed install does not leave a start line that points at a
+   deleted program.
 
 ### 5.9 Install and uninstall
 
 Install (`./install.sh`):
 
 1. Check the commands and libraries (the dependency check below).
-2. Check for a systemd user session.
+2. Check for a systemd user session and for `flock` (util-linux). Before the
+   first change, take the lock `$XDG_RUNTIME_DIR/wayland-air-raid-map.install.lock`
+   (`flock -n`): one install or uninstall at a time. The lock file is next to the
+   runtime folder of the program. No step deletes it, and it goes away at
+   logout. Uninstall takes the same lock. Without `flock`, uninstall goes on
+   without the lock and warns; install stops.
 3. Find the compositor and the wallpaper program. If either is not
    supported, stop with a message.
 4. Save the current wallpaper:
    - awww: the output and file of each monitor, from `awww query`.
    - hyprpaper: `hyprctl hyprpaper listactive`.
 5. Copy the program to `~/.local/share/wayland-air-raid-map/`. Draw the
-   failure banner there.
+   failure banner there. Before the swap, stop the timer, the service and then
+   the failure unit.
 6. Copy the units to `~/.config/systemd/user/`. Enable the timer.
-7. Do section 5.8.
+7. Decide if the start line is necessary (section 5.8, steps 1, 2 and 4).
+8. Import the session variables into the systemd user manager, and record the
+   names that it did not have before.
+9. Start the timer.
+10. Print or add the start line (section 5.8, steps 3 and 5).
 
 **Dependency check (decision of the owner: check GJS and show the install
 command).** The table of `updater/deps.js` gets one more family: Arch and its

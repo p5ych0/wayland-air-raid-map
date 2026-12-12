@@ -1,0 +1,11 @@
+# The failure banner (spec 5.7): wayland-air-raid-map.service starts this unit when a
+# run fails. failed.sh only runs the wallpaper command, so it cannot fail for the
+# same reason as the updater. The next good run puts the live map back.
+# install.sh replaces the @...@ values.
+[Unit]
+Description=Air raid map wallpaper failure banner
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh @APPDIR@/failed.sh @APPDIR@/banner.png
+TimeoutStartSec=15s

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs every tests/unit/test-*.js with GJS; exits non-zero if any file fails.
+# Runs every tests/unit/test-*.js with GJS and every tests/unit/test-*.sh with bash;
+# exits non-zero if any file fails.
 #
 # The tests need the runtime dependencies (gjs, the Soup 3.0, Pango, PangoCairo and
 # cairo typelibs; see updater/deps.js) and these test dependencies, which the updater
@@ -15,11 +16,15 @@ set -u
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export TZ=UTC LC_ALL=C.UTF-8
 status=0
-for file in "$root"/tests/unit/test-*.js; do
+for file in "$root"/tests/unit/test-*.js "$root"/tests/unit/test-*.sh; do
+    [ -e "$file" ] || continue
     name=$(basename "$file")
     echo "# $name"
     code=0
-    timeout 600 gjs -m "$file" || code=$?
+    case $name in
+        *.sh) timeout 600 bash "$file" || code=$? ;;
+        *) timeout 600 gjs -m "$file" || code=$? ;;
+    esac
     # timeout exits 124 when the time limit stops the file.
     [ $code -ne 124 ] || echo "not ok - $name: timeout after 600 s"
     [ $code -eq 0 ] || status=1

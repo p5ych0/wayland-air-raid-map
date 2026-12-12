@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: MIT
+// Helper for install.sh: gjs -m updater/install-cli.js <command> [args]
+//   detect           -> {compositor, backend}
+//   startline [<name>...]
+//                    -> the startLine result for this session (spec 5.8). The names
+//                       count as absent from the manager environment: an earlier
+//                       install imported them, and the session does not give them.
+//   startline-for <command>
+//                    -> {compositor, ...the startLine result} for a command, without
+//                       the graphical-session.target check: always needed. For
+//                       awww-daemon (the target does not start it), and for the start
+//                       command when the user gives --add-start-line.
+//   save             -> {backend, outputs}: the wallpaper now, for uninstall
+//   restore <file>   -> gives the saved wallpaper back; fails if a saved picture is missing
+// Success: JSON on stdout, exit 0. Failure: one line on stderr, exit 1.
+import GLib from 'gi://GLib';
+import System from 'system';
+import {detectBackend} from '../backends/index.js';
+import {detectCompositor} from '../compositors/index.js';
+import {realRunner} from './command.js';
+import {processNames} from './processes.js';
+import {startLine, startTarget} from './startline.js';
+
+const NAME = 'wayland-air-raid-map';
+const NO_COMPOSITOR = 'No supported compositor: HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK and NIRI_SOCKET are not set.';
+
+const oneLine = text => String(text).replace(/\s*\n\s*/g, ' ').trim();
+const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
+const ok = value => ({status: 0, stdout: `${JSON.stringify(value)}\n`, stderr: ''});
+const fail = text => ({status: 1, stdout: '', stderr: `${NAME}: ${oneLine(text)}`});
+
+function requireCompositor(env) {
+    const compositor = detectCompositor(env);
+    if (!compositor) throw new Error(NO_COMPOSITOR);
+    return compositor;
+}
+
+// 'tag' of `hyprctl version -j` without the leading v; null if anything fails.
+async function hyprlandVersion(runner) {
+    try {
+        const result = await runner.run(['hyprctl', 'version', '-j']);
+        if (result.status !== 0) return null;
+        const tag = JSON.parse(result.stdout).tag;
+        return typeof tag === 'string' ? tag.replace(/^v/, '') : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+async function isTargetActive(runner) {
+    try {
+        const result = await runner.run(['systemctl', '--user', 'is-active', 'graphical-session.target']);
+        return result.status === 0 && result.stdout.trim() === 'active';
+    } catch (e) {
+        return false;
+    }
+}
+
+async function managerEnvironment(runner) {
+    const env = {};
+    try {
+        const result = await runner.run(['systemctl', '--user', 'show-environment']);
+        if (result.status !== 0) return env;
+        for (const line of result.stdout.split('\n')) {
+            const at = line.indexOf('=');
+            if (at > 0) env[line.slice(0, at)] = line.slice(at + 1);
+        }
+    } catch (e) {
+        // No manager environment: the variable is missing.
+    }
+    return env;
+}
+
+// cmd: the command of the line, without the graphical-session.target check; null for
+// the start command of the program, with the check. absent: the names that count as
+// absent from the manager environment.
+async function startLineCommand({env, runner, readFile}, cmd = null, absent = []) {
+    const compositor = requireCompositor(env);
+    const home = env.HOME;
+    if (!home) throw new Error('HOME is not set.');
+    const forProgram = cmd === null;
+    const input = {
+        compositor: compositor.name,
+        hyprlandVersion: compositor.name === 'hyprland' ? await hyprlandVersion(runner) : null,
+        targetActive: forProgram ? await isTargetActive(runner) : false,
+        managerEnv: forProgram ? await managerEnvironment(runner) : {},
+        configText: '',
+        home,
+        // The same folder as APPDIR in install.sh.
+        cmd: forProgram ? `${env.XDG_DATA_HOME || `${home}/.local/share`}/wayland-air-raid-map/start` : cmd,
+        configHome: env.XDG_CONFIG_HOME || `${home}/.config`,
+        niriConfig: env.NIRI_CONFIG || '',
+    };
+    for (const name of absent) delete input.managerEnv[name];
+    // A Lua or KDL config is not read: the install does not look for the line there.
+    const first = startLine(input);
+    if (first.needed && startTarget(input).matches !== null) input.configText = readFile(first.file) ?? '';
+    return startLine(input);
+}
+
+// argv: the arguments after the script name. Returns {status, stdout, stderr}.
+// readFile(path) returns the text, or null if the file does not exist.
+export async function runCli(argv, {env, runner, procNames, readFile}) {
+    try {
+        const [command, ...args] = argv;
+        switch (command) {
+        case 'detect': {
+            const compositor = requireCompositor(env);
+            return ok({compositor: compositor.name, backend: detectBackend(compositor.name, procNames).name});
+        }
+        case 'startline':
+            return ok(await startLineCommand({env, runner, readFile}, null, args));
+        case 'startline-for':
+            if (!args[0]) throw new Error('startline-for needs a command.');
+            return ok({compositor: requireCompositor(env).name, ...await startLineCommand({env, runner, readFile}, args[0])});
+        case 'save': {
+            const compositor = requireCompositor(env);
+            const backend = detectBackend(compositor.name, procNames);
+            return ok({backend: backend.name, ...await backend.save(runner)});
+        }
+        case 'restore': {
+            if (!args[0]) throw new Error('restore needs the file of the saved wallpaper.');
+            const text = readFile(args[0]);
+            if (text === null) throw new Error(`${args[0]}: no such file`);
+            let saved;
+            try {
+                saved = JSON.parse(text);
+            } catch (e) {
+                throw new Error(`${args[0]}: cannot read the saved wallpaper: ${messageOf(e)}`);
+            }
+            const compositor = requireCompositor(env);
+            const backend = detectBackend(compositor.name, procNames);
+            if (saved?.backend !== backend.name)
+                throw new Error(`The saved wallpaper is from ${saved?.backend}, but ${backend.name} runs. Start ${saved?.backend} and try again.`);
+            const {restored, skipped} = await backend.restore(runner, saved);
+            const missing = Object.entries(skipped ?? {});
+            if (missing.length > 0) {
+                const done = restored?.length ? `restored ${restored.join(', ')}; ` : '';
+                throw new Error(`${done}saved wallpaper missing for ${missing.map(([output]) => output).join(', ')}: ` +
+                    `${missing.map(([, path]) => path).join(', ')}`);
+            }
+            return ok({restored});
+        }
+        default:
+            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, startline-for <command>, save or restore <file>.`);
+        }
+    } catch (e) {
+        return fail(messageOf(e));
+    }
+}
+
+function environment() {
+    const env = {};
+    for (const entry of GLib.get_environ()) {
+        const at = entry.indexOf('=');
+        if (at > 0) env[entry.slice(0, at)] = entry.slice(at + 1);
+    }
+    return env;
+}
+
+function readFile(path) {
+    if (!GLib.file_test(path, GLib.FileTest.EXISTS)) return null;
+    return new TextDecoder().decode(GLib.file_get_contents(path)[1]);
+}
+
+if (System.programInvocationName.endsWith('install-cli.js')) {
+    const loop = GLib.MainLoop.new(null, false);
+    let status = 0;
+    runCli(System.programArgs, {env: environment(), runner: realRunner, procNames: processNames(), readFile}).then(result => {
+        if (result.stdout) print(result.stdout.replace(/\n$/, ''));
+        if (result.stderr) printerr(result.stderr);
+        status = result.status;
+    }).finally(() => loop.quit());
+    loop.run();
+    System.exit(status);
+}

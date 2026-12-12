@@ -1,0 +1,15 @@
+# Starts wayland-air-raid-map.service at session start and 30 s after each run starts (spec 5.7).
+# OnUnitActiveSec counts from the start of the last run. A run takes 25 s at most,
+# so runs never overlap.
+[Unit]
+Description=Air raid map wallpaper update every 30 seconds
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Timer]
+OnActiveSec=1s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=graphical-session.target
