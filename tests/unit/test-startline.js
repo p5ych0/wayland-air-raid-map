@@ -152,6 +152,13 @@ test('cli startline needed false when target is active', async () => {
     ]));
     assertEqual(out(r).needed, false);
 });
+test('cli startline: the names after startline count as absent from the manager', async () => {
+    const table = [[/is-active/, {stdout: 'active\n'}], [/show-environment/, {stdout: 'SWAYSOCK=/s\n'}]];
+    const r = await runCli(['startline', 'WAYLAND_DISPLAY', 'SWAYSOCK'], opts({SWAYSOCK: '/s', HOME}, table));
+    assertEqual(out(r).needed, true, 'SWAYSOCK imported by an earlier install');
+    const other = await runCli(['startline', 'WAYLAND_DISPLAY'], opts({SWAYSOCK: '/s', HOME}, table));
+    assertEqual(out(other).needed, false, 'another name only');
+});
 test('cli startline hyprland reads version, XDG_CONFIG_HOME, and config text', async () => {
     const read = [];
     const r = await runCli(['startline'], opts({HYPRLAND_INSTANCE_SIGNATURE: 'x', HOME, XDG_CONFIG_HOME: '/cfg'}, [
@@ -222,11 +229,25 @@ test('cli startline-for hyprland lua and niri', async () => {
     ]));
     assertDeepEqual(out(hypr), {compositor: 'hyprland', needed: true, marker: MARKER.lua, file: `${HOME}/.config/hypr/hyprland.lua`, present: false,
         line: 'hl.on("hyprland.start", function() hl.exec_cmd("awww-daemon") end)'});
-    const read = [];
-    const niri = await runCli(['startline-for', 'awww-daemon'], opts({NIRI_SOCKET: '/n', HOME, NIRI_CONFIG: '/n/c.kdl'}, [],
-        {readFile: p => { read.push(p); return 'spawn-at-startup "awww-daemon"\n'; }}));
+    const niri = await runCli(['startline-for', 'awww-daemon'], opts({NIRI_SOCKET: '/n', HOME, NIRI_CONFIG: '/n/c.kdl'}, []));
     assertDeepEqual(out(niri), {compositor: 'niri', needed: true, marker: MARKER.kdl, file: '/n/c.kdl', line: 'spawn-at-startup "awww-daemon"', present: false});
-    assertDeepEqual(read, ['/n/c.kdl']);
+});
+test('cli startline and startline-for do not read a Lua or KDL config', async () => {
+    const read = [];
+    const readFile = p => { read.push(p); throw new Error(`${p}: Permission denied`); };
+    const table = [[/hyprctl version -j/, {stdout: '{"tag":"v0.57.0"}'}], [/is-active/, {status: 3, stdout: 'inactive\n'}], [/show-environment/, {stdout: ''}]];
+    for (const [args, env] of [
+        [['startline'], {HYPRLAND_INSTANCE_SIGNATURE: 'x', HOME}],
+        [['startline-for', 'awww-daemon'], {HYPRLAND_INSTANCE_SIGNATURE: 'x', HOME}],
+        [['startline'], {NIRI_SOCKET: '/n', HOME}],
+        [['startline-for', 'awww-daemon'], {NIRI_SOCKET: '/n', HOME}],
+    ]) {
+        const r = await runCli(args, opts(env, table, {readFile}));
+        assertEqual(r.status, 0, `${args[0]} ${Object.keys(env)[0]}: ${r.stderr}`);
+        assertEqual(out(r).needed, true);
+        assertEqual(out(r).present, false);
+    }
+    assertDeepEqual(read, []);
 });
 test('cli startline-for quotes the command', async () => {
     const r = await runCli(['startline-for', '/a b/awww-daemon'], opts({SWAYSOCK: '/s', HOME}, []));
@@ -321,11 +342,26 @@ test('lua and kdl: present is never reported', () => {
     assertEqual(go({...niri, configText: `/-output "x" {\n}\n/-spawn-at-startup "${CMD}"\n`}).present, false, 'kdl, slash-dash');
 });
 // Sway joins a line that ends with \ to the next line. hyprland.conf has no continuation.
+// sway/config.c, getline_with_cont: a line that ends with "\\\n" goes on in the next
+// line, unless the logical line starts with "#" in column 1. "\\\r\n" does not go on.
 test('sway: a continued line is one command', () => {
     assertEqual(go({configText: `set $unused \\\nexec ${CMD}\n`}).present, false, 'set, then the exec text');
-    assertEqual(go({configText: `# old \\\nexec ${CMD}\n`}).present, false, 'a comment, then the exec text');
+    assertEqual(go({configText: `# old \\\nexec ${CMD}\n`}).present, true, 'a comment in column 1 does not go on');
+    assertEqual(go({configText: `  # old \\\nexec ${CMD}\n`}).present, false, 'an indented comment goes on');
+    assertEqual(go({configText: `set $a \\\n# b \\\nexec ${CMD}\n`}).present, false, 'a "#" line inside a continued line goes on');
+    assertEqual(go({configText: `set $unused \\\r\nexec ${CMD}\r\n`}).present, true, 'CRLF does not go on');
     assertEqual(go({configText: `exec \\\n${CMD}\n`}).present, true, 'exec, then the path');
     assertEqual(go({configText: `set $a 1 \\\n    2\nexec ${CMD}\n`}).present, true, 'a line after a complete continued command');
+});
+// hyprlang src/config.cpp, getNextLine: a line that ends with "\\" goes on in the next
+// line, also a comment. The "\\" and the spaces and tabs before it are removed.
+test('hyprland.conf: a continued line is one command', () => {
+    const conf = {compositor: 'hyprland', hyprlandVersion: '0.54.0'};
+    assertEqual(go({...conf, configText: `$unused = x \\\nexec-once = ${CMD}\n`}).present, false, 'a variable, then the exec text');
+    assertEqual(go({...conf, configText: `# old \\\nexec-once = ${CMD}\n`}).present, false, 'a comment goes on');
+    assertEqual(go({...conf, configText: `exec-once = \\\n${CMD}\n`}).present, true, 'exec-once, then the path');
+    assertEqual(go({...conf, configText: `$a = x \\\r\nexec-once = ${CMD}\r\n`}).present, true, 'CRLF does not go on');
+    assertEqual(go({...conf, configText: `$a = x \\\n  y\nexec-once = ${CMD}\n`}).present, true, 'a line after a complete continued command');
 });
 
 run();

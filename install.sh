@@ -29,6 +29,10 @@ START_RECORD=$STATEDIR/start-line
 # format. The next install takes them into its record, and the next uninstall tries
 # them again.
 START_LEFT=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-start-line.left
+# The session variables that an install imported into the user manager, one name in a
+# line: the manager did not have them before. The session does not give them at a
+# later login, so the start line decision counts them as absent.
+IMPORTED=$STATEDIR/imported-vars
 TIMER=$APP.timer
 UNITS=("$APP.service" "$APP.timer" "$APP-failed.service")
 # The unit templates in systemd/, in the order of UNITS.
@@ -317,6 +321,24 @@ config_format() {
     esac
 }
 
+# last_line_goes_on <file>: true if a line appended to the file joins its last line,
+# by the rule of the parser. Only "\n" ends a line, so a line that ends with "\\\r"
+# does not go on.
+# - Sway (sway/config.c, getline_with_cont): a line that ends with "\\" goes on, unless
+#   the logical line starts with "#" in column 1.
+# - hyprland.conf (hyprlang src/config.cpp, getNextLine): a line that ends with "\\"
+#   goes on, also a comment.
+last_line_goes_on() {
+    local rule=sway
+    case $1 in
+        */hypr/hyprland.conf) rule=hyprlang ;;
+    esac
+    RULE=$rule awk '
+        { if (!goes_on) first = substr($0, 1, 1)
+          goes_on = /\\$/ && (ENVIRON["RULE"] == "hyprlang" || first != "#") }
+        END { exit !goes_on }' "$1"
+}
+
 # A unique id for one addition: the UTC time and 4 random hex characters.
 addition_id() {
     printf '%s-%04x\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$(( (RANDOM << 1 ^ RANDOM) & 0xffff ))"
@@ -345,7 +367,7 @@ add_start_line() {
         return 0
     fi
     # An appended line would join a last line that continues on the next line.
-    if [[ $(tail -n 1 -- "$file") == *\\ ]]; then
+    if last_line_goes_on "$file"; then
         echo "The last line of $(show_path "$file") ends with \\, so the script did not add the start line. Add it on its own line in $(show_path "$file"):"
         echo "    $line"
         return 0
@@ -373,16 +395,17 @@ add_start_line() {
 # Step 8, part 1: the start line decision (spec 5.8). --add-start-line is the request
 # of the user: startline-for gives the line without the graphical-session.target
 # check, so the line is added whenever it is not present. Without the option, the
-# decision comes from the manager environment before import_session changes it:
-# the compositor socket in the manager can come from the import (of this or an
-# earlier install), and the session does not give it at later logins.
+# decision comes from the manager environment before import_session changes it, and
+# the names in IMPORTED (an earlier install imported them) count as absent: the
+# session does not give them at later logins.
 start_decision=
 decide_start_line() {
-    local add=$1
+    local add=$1 imported=()
     if [ "$add" -eq 1 ]; then
         start_decision=$(cli startline-for "$APPDIR/start") || start_decision=
     else
-        start_decision=$(cli startline) || start_decision=
+        [ ! -f "$IMPORTED" ] || mapfile -t imported < "$IMPORTED" || imported=()
+        start_decision=$(cli startline "${imported[@]}") || start_decision=
     fi
 }
 
@@ -618,7 +641,8 @@ SOCKET_VARIABLES=(HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK NIRI_SOCKET)
 # stay. WAYLAND_DISPLAY and XDG_CURRENT_DESKTOP are never removed: a session tool can
 # set them for the portals.
 import_session() {
-    local name names=() unset_names=()
+    local name names=() unset_names=() before added=()
+    before=$'\n'$(systemctl --user show-environment 2> /dev/null)
     for name in "${SESSION_VARIABLES[@]}"; do
         [ -z "${!name+x}" ] || names+=("$name")
     done
@@ -626,8 +650,20 @@ import_session() {
         [ -n "${!name+x}" ] || unset_names+=("$name")
     done
     if [ ${#names[@]} -gt 0 ]; then
-        systemctl --user import-environment "${names[@]}" ||
+        if systemctl --user import-environment "${names[@]}"; then
+            for name in "${names[@]}"; do
+                [[ $before == *$'\n'"$name="* ]] || added+=("$name")
+            done
+        else
             warn "cannot give the session variables to the systemd user manager: the map starts at the next login"
+        fi
+    fi
+    if [ ${#added[@]} -gt 0 ] &&
+        ! { mkdir -p "$STATEDIR" &&
+            { cat -- "$IMPORTED" 2> /dev/null; printf '%s\n' "${added[@]}"; } | sort -u > "$IMPORTED.new" &&
+            mv -f -- "$IMPORTED.new" "$IMPORTED"; }; then
+        rm -f -- "$IMPORTED.new"
+        warn "cannot write $IMPORTED: a later install can miss that the start line is necessary"
     fi
     if [ ${#unset_names[@]} -gt 0 ]; then
         systemctl --user unset-environment "${unset_names[@]}" ||

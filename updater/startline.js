@@ -22,11 +22,29 @@ const swayStart = forms => new RegExp(`^\\s*exec(?:_always)?\\s+(?:--no-startup-
 const confStart = forms => new RegExp(`^\\s*exec(?:-once)?\\s*=\\s*${anyForm(forms)}\\s*(?:#.*)?$`);
 const lineTest = regex => line => regex.test(line);
 
-// Sway joins a line that ends with \ to the next line: one command. A physical line
-// that continues an earlier line is never a start line on its own. hyprland.conf has
-// no line continuation: each physical line is one command.
-const joinContinued = text => text.replace(/\\\r?\n/g, '');
-const asIs = text => text;
+// The logical lines (commands) of a config, as its parser reads them. A physical line
+// that continues an earlier line is never a start line on its own. Only "\n" ends a
+// physical line, so a line that ends with "\\\r" does not go on.
+// - Sway (sway/config.c, getline_with_cont): a line that ends with "\\" and a newline
+//   goes on in the next line, unless the logical line starts with "#" in column 1. The
+//   "\\" and the newline are removed.
+// - hyprlang (src/config.cpp, getNextLine): a line that ends with "\\" goes on in the
+//   next line, also a comment. The "\\", the spaces and tabs before it and the newline
+//   are removed.
+function logicalLines(text, {commentGoesOn}) {
+    const physical = text.split('\n');
+    if (text.endsWith('\n')) physical.pop();
+    const lines = [];
+    for (let i = 0; i < physical.length; i++) {
+        let line = physical[i];
+        while (line.endsWith('\\') && i + 1 < physical.length && (commentGoesOn || !line.startsWith('#')))
+            line = (commentGoesOn ? line.slice(0, -1).replace(/[ \t]+$/, '') : line.slice(0, -1)) + physical[++i];
+        lines.push(line);
+    }
+    return lines;
+}
+const swayLines = text => logicalLines(text, {commentGoesOn: false});
+const hyprlangLines = text => logicalLines(text, {commentGoesOn: true});
 
 // The marker comment, in the comment syntax of each config format. install.sh
 // --add-start-line writes only the "#" form, above the line in a line-based config.
@@ -69,14 +87,14 @@ export function startTarget({compositor, hyprlandVersion = null, home, cmd, conf
     switch (compositor) {
     case 'hyprland':
         if (usesLua(hyprlandVersion)) {
-            return {file: `${configHome}/hypr/hyprland.lua`, matches: null, join: asIs, marker: MARKER.lua,
+            return {file: `${configHome}/hypr/hyprland.lua`, matches: null, marker: MARKER.lua,
                 line: `hl.on("hyprland.start", function() hl.exec_cmd("${inString(inShell(cmd))}") end)`};
         }
-        return {file: `${configHome}/hypr/hyprland.conf`, matches: lineTest(confStart(shellForms(cmd))), join: asIs, marker: MARKER.hash, line: `exec-once = ${inShell(cmd)}`};
+        return {file: `${configHome}/hypr/hyprland.conf`, matches: lineTest(confStart(shellForms(cmd))), lines: hyprlangLines, marker: MARKER.hash, line: `exec-once = ${inShell(cmd)}`};
     case 'sway':
-        return {file: `${configHome}/sway/config`, matches: lineTest(swayStart(shellForms(cmd))), join: joinContinued, marker: MARKER.hash, line: `exec ${inShell(cmd)}`};
+        return {file: `${configHome}/sway/config`, matches: lineTest(swayStart(shellForms(cmd))), lines: swayLines, marker: MARKER.hash, line: `exec ${inShell(cmd)}`};
     case 'niri':
-        return {file: niriConfig || `${configHome}/niri/config.kdl`, matches: null, join: asIs, marker: MARKER.kdl, line: `spawn-at-startup "${inString(cmd)}"`};
+        return {file: niriConfig || `${configHome}/niri/config.kdl`, matches: null, marker: MARKER.kdl, line: `spawn-at-startup "${inString(cmd)}"`};
     default:
         throw new Error(`Unknown compositor: ${compositor}`);
     }
@@ -84,8 +102,8 @@ export function startTarget({compositor, hyprlandVersion = null, home, cmd, conf
 
 // True if a command of a line-based config is a start line for the path. Always false
 // for Lua and KDL (no matcher).
-const hasCommand = (configText, {matches, join}) =>
-    matches !== null && join(String(configText ?? '')).split(/\r?\n/).some(matches);
+const hasCommand = (configText, {matches, lines}) =>
+    matches !== null && lines(String(configText ?? '')).map(line => line.replace(/\r$/, '')).some(matches);
 
 export function startLine({compositor, hyprlandVersion = null, targetActive, managerEnv = {}, configText = '', home, cmd, configHome, niriConfig}) {
     const variable = COMPOSITOR_VARIABLE[compositor];

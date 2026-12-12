@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Helper for install.sh: gjs -m updater/install-cli.js <command> [args]
 //   detect           -> {compositor, backend}
-//   startline        -> the startLine result for this session (spec 5.8)
+//   startline [<name>...]
+//                    -> the startLine result for this session (spec 5.8). The names
+//                       count as absent from the manager environment: an earlier
+//                       install imported them, and the session does not give them.
 //   startline-for <command>
-//                    -> {compositor, ...the startLine result} for another command
-//                       (for example awww-daemon): always needed, the target does
-//                       not start it
+//                    -> {compositor, ...the startLine result} for a command, without
+//                       the graphical-session.target check: always needed. For
+//                       awww-daemon (the target does not start it), and for the start
+//                       command when the user gives --add-start-line.
 //   save             -> {backend, outputs}: the wallpaper now, for uninstall
 //   restore <file>   -> gives the saved wallpaper back; fails if a saved picture is missing
 // Success: JSON on stdout, exit 0. Failure: one line on stderr, exit 1.
@@ -15,7 +19,7 @@ import {detectBackend} from '../backends/index.js';
 import {detectCompositor} from '../compositors/index.js';
 import {realRunner} from './command.js';
 import {processNames} from './processes.js';
-import {startLine} from './startline.js';
+import {startLine, startTarget} from './startline.js';
 
 const NAME = 'wayland-air-raid-map';
 const NO_COMPOSITOR = 'No supported compositor: HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK and NIRI_SOCKET are not set.';
@@ -67,9 +71,10 @@ async function managerEnvironment(runner) {
     return env;
 }
 
-// cmd: the command of the line; null for the start command of the program. A
-// graphical-session.target starts only the timer, so another command always needs a line.
-async function startLineCommand({env, runner, readFile}, cmd = null) {
+// cmd: the command of the line, without the graphical-session.target check; null for
+// the start command of the program, with the check. absent: the names that count as
+// absent from the manager environment.
+async function startLineCommand({env, runner, readFile}, cmd = null, absent = []) {
     const compositor = requireCompositor(env);
     const home = env.HOME;
     if (!home) throw new Error('HOME is not set.');
@@ -86,8 +91,10 @@ async function startLineCommand({env, runner, readFile}, cmd = null) {
         configHome: env.XDG_CONFIG_HOME || `${home}/.config`,
         niriConfig: env.NIRI_CONFIG || '',
     };
+    for (const name of absent) delete input.managerEnv[name];
+    // A Lua or KDL config is not read: the install does not look for the line there.
     const first = startLine(input);
-    if (first.needed) input.configText = readFile(first.file) ?? '';
+    if (first.needed && startTarget(input).matches !== null) input.configText = readFile(first.file) ?? '';
     return startLine(input);
 }
 
@@ -102,7 +109,7 @@ export async function runCli(argv, {env, runner, procNames, readFile}) {
             return ok({compositor: compositor.name, backend: detectBackend(compositor.name, procNames).name});
         }
         case 'startline':
-            return ok(await startLineCommand({env, runner, readFile}));
+            return ok(await startLineCommand({env, runner, readFile}, null, args));
         case 'startline-for':
             if (!args[0]) throw new Error('startline-for needs a command.');
             return ok({compositor: requireCompositor(env).name, ...await startLineCommand({env, runner, readFile}, args[0])});

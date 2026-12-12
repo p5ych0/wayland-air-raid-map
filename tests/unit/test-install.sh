@@ -39,7 +39,7 @@ done
 # startline-for.json, os-release, restore.fail. startline.file and startline.line give
 # the startline result: present is true when a line-based config ("#" marker) has the
 # line. With target.active, the line is not needed when the manager has SWAYSOCK
-# (manager.SWAYSOCK, from the fake systemctl). startline-for <the start command> gives the
+# (manager.SWAYSOCK, from the fake systemctl) and SWAYSOCK is not a name after startline. startline-for <the start command> gives the
 # same result without the target check; startline-for of another command gives
 # startline-for.json. Each call is logged.
 fakes="$tmp/fakes"; mkdir -p "$fakes"
@@ -66,7 +66,8 @@ case \$3 in
         fi
         if [ -e "\$FAKE/startline.fail" ]; then echo "wayland-air-raid-map: HOME is not set." >&2; exit 1; fi
         if [ -e "\$FAKE/startline.bad" ]; then echo "not json"; exit 0; fi
-        if [ "\$3" = startline ] && [ -e "\$FAKE/target.active" ] && [ -e "\$FAKE/manager.SWAYSOCK" ]; then
+        if [ "\$3" = startline ] && [ -e "\$FAKE/target.active" ] && [ -e "\$FAKE/manager.SWAYSOCK" ] &&
+            [[ " \${*:4} " != *" SWAYSOCK "* ]]; then
             echo '{"needed":false,"reason":"graphical-session.target is active; the timer starts with it"}'
             exit 0
         fi
@@ -92,7 +93,11 @@ case " $* " in
     *" is-active "*) exit 3 ;;
     *" daemon-reload "*) [ ! -e "$FAKE/reload.fail" ] ;;
     *" start wayland-air-raid-map.timer "*) [ ! -e "$FAKE/start.fail" ] ;;
-    *" show-environment "*) [ ! -e "$FAKE/no-systemd" ] ;;
+    *" show-environment "*)
+        [ ! -e "$FAKE/no-systemd" ] || exit 1
+        for file in "$FAKE"/manager.*; do
+            [ ! -e "$file" ] || echo "${file##*/manager.}=x"
+        done ;;
     *" import-environment "*)
         for name in "${@:3}"; do : > "$FAKE/manager.$name"; done ;;
     *) exit 0 ;;
@@ -291,6 +296,7 @@ check 'install: systemd calls in order' 'systemctl --user show-environment
 systemctl --user is-active --quiet wayland-air-raid-map.timer
 systemctl --user daemon-reload
 systemctl --user enable wayland-air-raid-map.timer
+systemctl --user show-environment
 systemctl --user import-environment SWAYSOCK
 systemctl --user unset-environment HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET
 systemctl --user start wayland-air-raid-map.timer' "$(grep '^systemctl' "$c/log")"
@@ -457,6 +463,34 @@ for end in newline none; do
     check_true "continued line ($end): the timer starts" grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
 done
 
+# The append refusal follows the parser (sway/config.c getline_with_cont; hyprlang
+# src/config.cpp getNextLine). <case> <config file> <text> <refused: yes or no>
+while IFS='|' read -r name where text refused; do
+    new_case "last-line-$name"
+    if [ "$where" = hypr ]; then
+        config="$c/home/.config/hypr/hyprland.conf"
+        printf '%s' "$config" > "$c/startline.file"
+        printf '%s' "exec-once = $app/start" > "$c/startline.line"
+    fi
+    mkdir -p "$(dirname "$config")"
+    printf '%b' "$text" > "$config"
+    cp "$config" "$c/original"
+    run_install --add-start-line
+    if [ "$refused" = yes ]; then
+        check "last line ($name): not appended" "$(cat "$c/original")" "$(cat "$config")"
+        check_true "last line ($name): message" grep -q '^The last line of' "$c/out"
+    else
+        check_true "last line ($name): appended" test -n "$(added_marker)"
+    fi
+    config="$c/home/.config/sway/config"
+done <<'EOF_CASES'
+sway-comment|sway|set $a 1\n# note \\\n|no
+sway-comment-in-continued|sway|bindsym $mod+x exec \\\n# note \\\n|yes
+sway-crlf|sway|set $a 1 \\\r\n|no
+hypr-comment|hypr|# note \\\n|yes
+hypr-crlf|hypr|$a = 1 \\\r\n|no
+EOF_CASES
+
 # graphical-session.target is active, but the session does not give SWAYSOCK to the
 # manager: the install imports it. The start line is still necessary at later logins.
 new_case target-without-socket
@@ -483,13 +517,29 @@ printf 'set $mod Mod4\n' > "$config"
 : > "$c/target.active"
 run_install
 check_true 'second run: the first run imports SWAYSOCK' test -e "$c/manager.SWAYSOCK"
+check 'second run: the first run records SWAYSOCK' SWAYSOCK "$(cat "$state/imported-vars")"
 run_install
-check_true 'second run, no option: no line is necessary' grep -q '^No start line is necessary' "$c/out"
+check_true 'second run, no option: the line is still suggested' grep -qF 'Add this line to ~/.config/sway/config.' "$c/out"
 check 'second run, no option: the config is not changed' 'set $mod Mod4' "$(cat "$config")"
+check 'second run: the record has each name once' SWAYSOCK "$(cat "$state/imported-vars")"
 run_install --add-start-line
 check 'second run with --add-start-line: status' 0 "$code"
 check_true 'second run with --add-start-line adds the line' test -n "$(added_marker)"
 check_true 'second run with --add-start-line: the line is in the config' grep -qxF "$(cat "$c/startline.line")" "$config"
+
+# The session gives SWAYSOCK to the manager: the install records no name, and no line
+# is necessary at the first or a second install.
+new_case target-with-socket
+: > "$c/target.active"
+: > "$c/manager.SWAYSOCK"
+extra_env=(WAYLAND_DISPLAY=wayland-1)
+run_install
+check_true 'target with socket: no line is necessary' grep -q '^No start line is necessary' "$c/out"
+check 'target with socket: only the absent names are recorded' WAYLAND_DISPLAY "$(cat "$state/imported-vars")"
+run_install
+check_true 'target with socket, second install: no line is necessary' grep -q '^No start line is necessary' "$c/out"
+run_install --uninstall
+check_true 'uninstall deletes the record of the imported names' test ! -e "$state/imported-vars"
 
 # --add-start-line edits only the line-based configs (Sway, hyprland.conf). A Lua or KDL
 # config is never edited: only the line is printed. The Lua config has a

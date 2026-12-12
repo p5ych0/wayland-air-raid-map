@@ -364,7 +364,10 @@ session.
    `systemctl --user show-environment`, no start line is necessary. The
    script says so. The script reads the environment before it imports the
    session variables (section 5.9), because the import can add the compositor
-   variable.
+   variable. The import records the names that the manager did not have
+   before in `~/.local/state/wayland-air-raid-map/imported-vars`. The
+   session does not give them, so a later install counts them as absent.
+   Uninstall deletes the record.
 3. Else, the script shows the start line for that compositor and version
    (section 4.2), with the config file path. Example for Sway:
 
@@ -375,8 +378,12 @@ session.
 
 4. If a line-based config file (the Sway config or `hyprland.conf`) already
    has the line, the script says so and shows nothing more. The path counts
-   only as the program of a start line. In the Sway config, a line that ends
-   with `\` and the next line are one command. The script does not look for
+   only as the program of a start line. The script joins continued lines as
+   the parser does. Sway (`sway/config.c`, `getline_with_cont`): a line that
+   ends with `\` goes on in the next line, unless the line starts with `#` in
+   column 1. `hyprland.conf` (hyprlang `src/config.cpp`, `getNextLine`): a line
+   that ends with `\` goes on, also a comment. A line that ends with `\` and
+   CR does not go on. The script does not look for
    the line in `hyprland.lua` or the niri `config.kdl`: it always prints the
    line, with "If <file> already starts the map, you need not add it again."
 5. With `--add-start-line`, the script appends the line to a line-based
@@ -385,14 +392,17 @@ session.
    when step 2 finds that no line is necessary. It writes a backup
    first and tells the user the backup path. Each addition has its own marker
    comment, and uninstall removes the line only if the script added it. If the
-   last line of the file ends with `\`, the script does not append: it prints
-   the line, and the user adds it on its own line. The script does not edit
+   last line of the file goes on in the next line (the rule of step 4), the
+   script does not append: it prints the line, and the user adds it on its own
+   line. The script does not edit
    `hyprland.lua` or the niri `config.kdl`: it prints the line, and the user
    adds it at the top level. The uninstall does not remove a line that the user
    adds by hand.
 6. The script starts the timer now, so the user does not need to log out.
-   The script does steps 1 to 5 after the timer starts, so a failed install
-   does not leave a start line that points at a deleted program.
+   The script decides (steps 1, 2 and 4) before it imports the session
+   variables. It prints or adds the line (steps 3 and 5) after the timer
+   starts, so a failed install does not leave a start line that points at a
+   deleted program.
 
 ### 5.9 Install and uninstall
 
@@ -408,7 +418,11 @@ Install (`./install.sh`):
 5. Copy the program to `~/.local/share/wayland-air-raid-map/`. Draw the
    failure banner there.
 6. Copy the units to `~/.config/systemd/user/`. Enable the timer.
-7. Do section 5.8.
+7. Decide if the start line is necessary (section 5.8, steps 1, 2 and 4).
+8. Import the session variables into the systemd user manager, and record the
+   names that it did not have before.
+9. Start the timer.
+10. Print or add the start line (section 5.8, steps 3 and 5).
 
 **Dependency check (decision of the owner: check GJS and show the install
 command).** The table of `updater/deps.js` gets one more family: Arch and its
