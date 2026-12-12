@@ -37,14 +37,10 @@ test('configHome and NIRI_CONFIG move the file', () => {
 });
 test('line already present', () => {
     assertEqual(go({configText: `set $a 1\nexec ${CMD}\n`}).present, true);
-    assertEqual(go({compositor: 'niri', configText: `spawn-at-startup "${CMD}" // go\n`}).present, true);
 });
 test('commented line is not present', () => {
     assertEqual(go({configText: `# exec ${CMD}\n`}).present, false);
-    assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.57.0', configText: `-- hl.exec_cmd("${CMD}")\n`}).present, false);
     assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.54.0', configText: `  # exec-once = ${CMD}\n`}).present, false);
-    assertEqual(go({compositor: 'niri', configText: `// spawn-at-startup "${CMD}"\n`}).present, false);
-    assertEqual(go({compositor: 'niri', configText: `/- spawn-at-startup "${CMD}"\n`}).present, false);
 });
 
 // Quoting (review round 1)
@@ -88,12 +84,10 @@ test('a user-written double-quoted path is present', () => {
     const h = '/home/a b';
     assertEqual(startLine({...base, home: h, cmd: startOf(h), configText: `exec "${startOf(h)}"\n`}).present, true);
     assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.54.0', home: h, cmd: startOf(h), configText: `exec-once = "${startOf(h)}"\n`}).present, true);
-    // In Lua the string goes to sh: a path with a space must be shell-quoted inside it.
-    assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.57.0', home: h, cmd: startOf(h), configText: `hl.on("hyprland.start", function() hl.exec_cmd("'${startOf(h)}'") end)\n`}).present, true);
 });
 test('a generated line is found as present, in every form', () => {
     for (const home of Object.values(odd)) {
-        for (const [c, v] of [['sway', null], ['hyprland', '0.54.0'], ['hyprland', '0.57.0'], ['niri', null]]) {
+        for (const [c, v] of [['sway', null], ['hyprland', '0.54.0']]) {
             const r = build(c, home, v);
             const again = startLine({...base, compositor: c, hyprlandVersion: v, home, cmd: startOf(home), configText: `${r.line}\n`});
             assertEqual(again.present, true, `${c} ${home}`);
@@ -109,11 +103,6 @@ test('a control character in the path throws', () => {
     assertEqual(threw, true);
 });
 test('comment markers inside the path are not comments', () => {
-    assertEqual(build('hyprland', '/home/a--b', '0.57.0').present, false);
-    const h = '/home/a--b';
-    assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.57.0', home: h, cmd: startOf(h), configText: `hl.on("hyprland.start", function() hl.exec_cmd("${startOf(h)}") end)`}).present, true);
-    const n = '/home/a//b';
-    assertEqual(startLine({...base, compositor: 'niri', home: n, cmd: startOf(n), configText: `spawn-at-startup "${startOf(n)}"`}).present, true);
     const s = '/home/a-b';
     assertEqual(startLine({...base, home: s, cmd: startOf(s), configText: `exec '${startOf(s)}'`}).present, true);
 });
@@ -236,7 +225,7 @@ test('cli startline-for hyprland lua and niri', async () => {
     const read = [];
     const niri = await runCli(['startline-for', 'awww-daemon'], opts({NIRI_SOCKET: '/n', HOME, NIRI_CONFIG: '/n/c.kdl'}, [],
         {readFile: p => { read.push(p); return 'spawn-at-startup "awww-daemon"\n'; }}));
-    assertDeepEqual(out(niri), {compositor: 'niri', needed: true, marker: MARKER.kdl, file: '/n/c.kdl', line: 'spawn-at-startup "awww-daemon"', present: true});
+    assertDeepEqual(out(niri), {compositor: 'niri', needed: true, marker: MARKER.kdl, file: '/n/c.kdl', line: 'spawn-at-startup "awww-daemon"', present: false});
     assertDeepEqual(read, ['/n/c.kdl']);
 });
 test('cli startline-for quotes the command', async () => {
@@ -265,9 +254,7 @@ test('cli startline uses XDG_DATA_HOME for the start command, in the line and th
 });
 
 test('only a start line counts as present, not a key binding or another mention', () => {
-    const lua = {compositor: 'hyprland', hyprlandVersion: '0.57.0'};
     const conf = {compositor: 'hyprland', hyprlandVersion: '0.54.0'};
-    const niri = {compositor: 'niri'};
     const cases = [
         [{}, `bindsym $mod+m exec ${CMD}`, false],
         [{}, `for_window [app_id="x"] exec ${CMD}`, false],
@@ -279,26 +266,12 @@ test('only a start line counts as present, not a key binding or another mention'
         [conf, `exec-once = ${CMD}`, true],
         [conf, `exec-once=${CMD}`, true],
         [conf, `exec = ${CMD}`, true],
-        [niri, `Mod+M { spawn "${CMD}"; }`, false],
-        [niri, `    spawn-at-startup "${CMD}"`, true],
-        [lua, `hl.bind("SUPER + M", function() hl.exec_cmd("${CMD}") end)`, false],
-        [lua, `local start = "${CMD}"`, false],
-        [lua, `    hl.exec_cmd("${CMD}")`, false],
-        [lua, `hl.on("hyprland.start", function() hl.exec_cmd("${CMD}") end)`, true],
-        [lua, `hl.on("hyprland.start",function()hl.exec_cmd("${CMD}")end) -- start`, true],
-        [lua, `hl.on("workspace.changed", function() hl.exec_cmd("${CMD}") end)`, false],
     ];
     for (const [extra, text, expected] of cases)
         assertEqual(go({...extra, configText: `${text}\n`}).present, expected, text);
 });
-test('lua: hl.exec_cmd in a function body is not present without hl.on("hyprland.start" on the line', () => {
-    const text = `local function start()\n    hl.exec_cmd("${CMD}")\nend\nhl.on("hyprland.start", start)\n`;
-    assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.57.0', configText: text}).present, false);
-});
 test('the path counts only in the executable position', () => {
-    const lua = {compositor: 'hyprland', hyprlandVersion: '0.57.0'};
     const conf = {compositor: 'hyprland', hyprlandVersion: '0.54.0'};
-    const niri = {compositor: 'niri'};
     const cases = [
         [{}, `exec echo ${CMD}`, false],
         [{}, `exec sh -c '${CMD}'`, false],
@@ -308,13 +281,6 @@ test('the path counts only in the executable position', () => {
         [{}, `exec "${CMD}"   `, true],
         [conf, `exec-once = echo ${CMD}`, false],
         [conf, `exec-once = ${CMD} # start the map`, true],
-        [niri, `spawn-at-startup "echo" "${CMD}"`, false],
-        [niri, `spawn-at-startup "${CMD}" // start the map`, true],
-        [niri, `spawn-sh-at-startup "${CMD}"`, true],
-        [niri, `spawn-sh-at-startup "echo ${CMD}"`, false],
-        [niri, `spawn-sh-at-startup "${CMD} && true"`, false],
-        [lua, `hl.on("hyprland.start", function() hl.exec_cmd("echo ${CMD}") end)`, false],
-        [lua, `hl.on("hyprland.start", function() hl.exec_cmd("${CMD} --x") end)`, true],
     ];
     for (const [extra, text, expected] of cases)
         assertEqual(go({...extra, configText: `${text}\n`}).present, expected, text);
@@ -329,49 +295,37 @@ test('a path that needs shell quoting counts only when it is quoted', () => {
     const h = '/home/a b';
     const p = startOf(h);
     const at = (extra, text) => startLine({...base, ...extra, home: h, cmd: p, configText: `${text}\n`}).present;
-    const lua = {compositor: 'hyprland', hyprlandVersion: '0.57.0'};
     const conf = {compositor: 'hyprland', hyprlandVersion: '0.54.0'};
-    const niri = {compositor: 'niri'};
     assertEqual(at({}, `exec ${p}`), false, 'sway, no quotes');
     assertEqual(at(conf, `exec-once = ${p}`), false, 'conf, no quotes');
-    assertEqual(at(lua, `hl.on("hyprland.start", function() hl.exec_cmd("${p}") end)`), false, 'lua, no shell quotes');
-    assertEqual(at(niri, `spawn-sh-at-startup "${p}"`), false, 'kdl spawn-sh, no shell quotes');
     assertEqual(at({}, `exec '${p}'`), true, 'sway, single quotes');
     assertEqual(at({}, `exec "${p}"`), true, 'sway, double quotes');
-    assertEqual(at(niri, `spawn-sh-at-startup "'${p}'"`), true, 'kdl spawn-sh, shell quotes');
-    assertEqual(at(niri, `spawn-at-startup "${p}"`), true, 'kdl spawn: no shell');
     assertEqual(go({configText: `exec ${CMD}\n`}).present, true, 'a plain path needs no quotes');
 });
 test('sway: # is a comment only after whitespace', () => {
     assertEqual(go({configText: `exec ${CMD}#x\n`}).present, false);
     assertEqual(go({configText: `exec ${CMD} #x\n`}).present, true);
 });
-test('a start line inside a block comment is not present', () => {
+
+// Lua and KDL configs are never edited (spec 5.8): the install prints the line, so it
+// does not look for it.
+test('lua and kdl: present is never reported', () => {
     const lua = {compositor: 'hyprland', hyprlandVersion: '0.57.0'};
-    const luaLine = `hl.on("hyprland.start", function() hl.exec_cmd("${CMD}") end)`;
-    const niriLine = `spawn-at-startup "${CMD}"`;
-    assertEqual(go({...lua, configText: `--[[\n${luaLine}\n]]\n`}).present, false, 'lua --[[ ]]');
-    assertEqual(go({...lua, configText: `--[==[\n${luaLine}\n]]\n]==]\n`}).present, false, 'lua --[==[ ]==]');
-    assertEqual(go({...lua, configText: `--[[ old ]]\n${luaLine}\n`}).present, true, 'lua line after a closed block');
-    assertEqual(go({compositor: 'niri', configText: `/*\n${niriLine}\n*/\n`}).present, false, 'kdl /* */');
-    assertEqual(go({compositor: 'niri', configText: `/* old */\n${niriLine}\n`}).present, true, 'kdl line after a closed block');
+    const niri = {compositor: 'niri'};
+    for (const extra of [lua, niri]) {
+        const line = go(extra).line;
+        assertEqual(go({...extra, configText: `${line}\n`}).present, false, line);
+    }
+    assertEqual(go({...lua, configText: `hl.on("hyprland.start", function() end); hl.on("workspace.changed", function() hl.exec_cmd("${CMD}") end)\n`}).present, false, 'lua, another callback');
+    assertEqual(go({...lua, configText: `local example = [[\n${go(lua).line}\n]]\n`}).present, false, 'lua, long string');
+    assertEqual(go({...niri, configText: `/-output "x" {\n}\n/-spawn-at-startup "${CMD}"\n`}).present, false, 'kdl, slash-dash');
 });
-
-test('kdl block comments nest', () => {
-    const niriLine = `spawn-at-startup "${CMD}"`;
-    assertEqual(go({compositor: 'niri', configText: `/* a /* b */ ${niriLine} */\n`}).present, false, 'one line');
-    assertEqual(go({compositor: 'niri', configText: `/* a\n/* b */\n${niriLine}\n*/\n`}).present, false, 'more lines');
-    assertEqual(go({compositor: 'niri', configText: `/* a /* b */ c */\n${niriLine}\n`}).present, true, 'after a nested block');
-    assertEqual(go({compositor: 'niri', configText: `/* not closed\n${niriLine}\n`}).present, false, 'not closed');
-});
-
-test('kdl: a /* in a line comment or a string does not open a block', () => {
-    const niriLine = `spawn-at-startup "${CMD}"`;
-    assertEqual(go({compositor: 'niri', configText: `// see /* x\n${niriLine}\n`}).present, true, 'line comment');
-    assertEqual(go({compositor: 'niri', configText: `title "a /* b"\n${niriLine}\n`}).present, true, 'string');
-    assertEqual(go({compositor: 'niri', configText: `title "a \\" /* b"\n${niriLine}\n`}).present, true, 'string with an escaped quote');
-    assertEqual(go({compositor: 'niri', configText: `${niriLine} // note /* x\n`}).present, true, 'line comment after the line');
-    assertEqual(go({compositor: 'niri', configText: `/* "a */\n${niriLine}\n`}).present, true, 'a quote in a block comment');
+// Sway joins a line that ends with \ to the next line. hyprland.conf has no continuation.
+test('sway: a continued line is one command', () => {
+    assertEqual(go({configText: `set $unused \\\nexec ${CMD}\n`}).present, false, 'set, then the exec text');
+    assertEqual(go({configText: `# old \\\nexec ${CMD}\n`}).present, false, 'a comment, then the exec text');
+    assertEqual(go({configText: `exec \\\n${CMD}\n`}).present, true, 'exec, then the path');
+    assertEqual(go({configText: `set $a 1 \\\n    2\nexec ${CMD}\n`}).present, true, 'a line after a complete continued command');
 });
 
 run();

@@ -161,13 +161,14 @@ json_fields() {
 # Step 4, swaybg runs: print the steps to change to awww (spec 5.6) and stop. The
 # config line starts awww-daemon at the next logins only, so a step starts it now.
 swaybg_steps() {
-    local json fields compositor file line present
+    local json fields compositor file line present marker
     local -a values
     json=$(cli startline-for awww-daemon) || die "cannot find the config file for the awww-daemon line"
-    fields=$(json_fields "$json" compositor file line present 2> /dev/null) ||
+    fields=$(json_fields "$json" compositor file line present marker 2> /dev/null) ||
         die "cannot read the result of install-cli.js startline-for awww-daemon"
     mapfile -t values <<< "$fields"
     compositor=${values[0]:-} file=${values[1]:-} line=${values[2]:-} present=${values[3]:-}
+    marker=${values[4]:-}
     if [ -z "$compositor" ] || [ -z "$file" ] || [ -z "$line" ]; then
         die "cannot read the result of install-cli.js startline-for awww-daemon"
     fi
@@ -187,6 +188,10 @@ swaybg_steps() {
         fi
         if [ "$present" = true ]; then
             echo ' The file already starts awww-daemon at each login.'
+        elif [ -n "$(config_format "$marker")" ]; then
+            # The install does not look for the line in a Lua or KDL config.
+            echo ' If the file does not start awww-daemon yet, add this line, so that awww-daemon starts at each login:'
+            echo "    $line"
         else
             echo ' Add this line, so that awww-daemon starts at each login:'
             echo "    $line"
@@ -330,6 +335,7 @@ add_start_line() {
     if [ -n "$format" ]; then
         echo "Add this line to $(show_path "$file") at the top level (outside any function, block or comment). --add-start-line does not edit $format files. The uninstall does not remove a line that you add by hand."
         echo "    $line"
+        echo "If $(show_path "$file") already starts the map, you need not add it again."
         return 0
     fi
     if [ ! -f "$file" ]; then
@@ -364,12 +370,29 @@ add_start_line() {
     echo "Backup of the old file: $(show_path "$backup")"
 }
 
-# Step 8: the start line (spec 5.8). It runs after the timer starts and the install is
-# complete. A failure here does not stop the install. The caller ignores the status.
+# Step 8, part 1: the start line decision (spec 5.8). --add-start-line is the request
+# of the user: startline-for gives the line without the graphical-session.target
+# check, so the line is added whenever it is not present. Without the option, the
+# decision comes from the manager environment before import_session changes it:
+# the compositor socket in the manager can come from the import (of this or an
+# earlier install), and the session does not give it at later logins.
+start_decision=
+decide_start_line() {
+    local add=$1
+    if [ "$add" -eq 1 ]; then
+        start_decision=$(cli startline-for "$APPDIR/start") || start_decision=
+    else
+        start_decision=$(cli startline) || start_decision=
+    fi
+}
+
+# Step 8, part 2: the start line, from the saved decision. It runs after the timer starts
+# and the install is complete. A failure here does not stop the install. The caller
+# ignores the status.
 start_line() {
-    local add=$1 json fields needed reason file marker line present
+    local add=$1 json=$start_decision fields needed reason file marker line present
     local -a values
-    if ! json=$(cli startline) || ! fields=$(json_fields "$json" needed reason file marker line present); then
+    if [ -z "$json" ] || ! fields=$(json_fields "$json" needed reason file marker line present); then
         warn "cannot find out if a start line is necessary: the map starts now, but maybe not at the next login"
         return 0
     fi
@@ -394,6 +417,10 @@ start_line() {
     # The line runs at the next login. No reload runs an exec line, and the timer runs now.
     echo "Add this line to $(show_path "$file"). It starts the map at each login (the timer runs now):"
     echo "    $line"
+    if [ -n "$(config_format "$marker")" ]; then
+        # The install does not look for the line in a Lua or KDL config.
+        echo "If $(show_path "$file") already starts the map, you need not add it again."
+    fi
 }
 
 # The new program is built in NEW, next to APPDIR, and then renamed to APPDIR: the
@@ -638,6 +665,7 @@ install_app() {
     adopt_left_pairs
     install_program
     install_units
+    decide_start_line "$add"
     import_session
     # The old program and units stay until the timer starts: if it does not, the EXIT
     # trap puts them back.

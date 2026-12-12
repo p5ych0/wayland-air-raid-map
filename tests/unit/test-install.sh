@@ -37,7 +37,11 @@ done
 
 # The fake gjs. FAKE is the folder of one case: detect.json or detect.err, save.json,
 # startline-for.json, os-release, restore.fail. startline.file and startline.line give
-# the startline result: present is true when the file has the line. Each call is logged.
+# the startline result: present is true when a line-based config ("#" marker) has the
+# line. With target.active, the line is not needed when the manager has SWAYSOCK
+# (manager.SWAYSOCK, from the fake systemctl). startline-for <the start command> gives the
+# same result without the target check; startline-for of another command gives
+# startline-for.json. Each call is logged.
 fakes="$tmp/fakes"; mkdir -p "$fakes"
 cat > "$fakes/gjs" <<EOF
 #!/bin/bash
@@ -56,15 +60,21 @@ case \$3 in
         if [ -e "\$FAKE/detect.err" ]; then cat "\$FAKE/detect.err" >&2; exit 1; fi
         cat "\$FAKE/detect.json" ;;
     save) cat "\$FAKE/save.json" ;;
-    startline-for) cat "\$FAKE/startline-for.json" ;;
-    startline)
+    startline|startline-for)
+        if [ "\$3" = startline-for ] && [[ \$4 != */wayland-air-raid-map/start ]]; then
+            cat "\$FAKE/startline-for.json"; exit 0
+        fi
         if [ -e "\$FAKE/startline.fail" ]; then echo "wayland-air-raid-map: HOME is not set." >&2; exit 1; fi
         if [ -e "\$FAKE/startline.bad" ]; then echo "not json"; exit 0; fi
+        if [ "\$3" = startline ] && [ -e "\$FAKE/target.active" ] && [ -e "\$FAKE/manager.SWAYSOCK" ]; then
+            echo '{"needed":false,"reason":"graphical-session.target is active; the timer starts with it"}'
+            exit 0
+        fi
         file=\$(cat "\$FAKE/startline.file"); line=\$(cat "\$FAKE/startline.line")
         marker='# added by wayland-air-raid-map'
         [ ! -e "\$FAKE/startline.marker" ] || marker=\$(cat "\$FAKE/startline.marker")
         present=false
-        if [ -f "\$file" ] && grep -qxF -- "\$line" "\$file"; then present=true; fi
+        if [ "\${marker:0:1}" = '#' ] && [ -f "\$file" ] && grep -qxF -- "\$line" "\$file"; then present=true; fi
         json() { printf '%s' "\$1" | sed 's/[\\\\"]/\\\\&/g'; }
         printf '{"needed":true,"file":"%s","marker":"%s","line":"%s","present":%s}\n' \
             "\$(json "\$file")" "\$(json "\$marker")" "\$(json "\$line")" "\$present" ;;
@@ -83,6 +93,8 @@ case " $* " in
     *" daemon-reload "*) [ ! -e "$FAKE/reload.fail" ] ;;
     *" start wayland-air-raid-map.timer "*) [ ! -e "$FAKE/start.fail" ] ;;
     *" show-environment "*) [ ! -e "$FAKE/no-systemd" ] ;;
+    *" import-environment "*)
+        for name in "${@:3}"; do : > "$FAKE/manager.$name"; done ;;
     *) exit 0 ;;
 esac
 EOF
@@ -204,13 +216,13 @@ new_case swaybg-niri
 rm "$c/detect.json"
 printf 'ID=fedora\n' > "$c/os-release"
 echo 'wayland-air-raid-map: swaybg is not supported: it cannot change the picture without a restart. Use awww instead. Run ./install.sh for the steps.' > "$c/detect.err"
-echo '{"compositor":"niri","needed":true,"file":"/etc/niri/my.kdl","line":"spawn-at-startup \"awww-daemon\"","present":false}' > "$c/startline-for.json"
+echo '{"compositor":"niri","needed":true,"file":"/etc/niri/my.kdl","marker":"// added by wayland-air-raid-map","line":"spawn-at-startup \"awww-daemon\"","present":false}' > "$c/startline-for.json"
 run_install
 check 'swaybg prints awww steps for niri on fedora' 'swaybg is not supported: it cannot change the picture without a restart.
 Use awww instead:
 1. Install awww:
     awww is not packaged; see https://codeberg.org/LGFae/awww
-2. In /etc/niri/my.kdl, remove the line that starts swaybg. Add this line, so that awww-daemon starts at each login:
+2. In /etc/niri/my.kdl, remove the line that starts swaybg. If the file does not start awww-daemon yet, add this line, so that awww-daemon starts at each login:
     spawn-at-startup "awww-daemon"
 3. Stop swaybg and start awww-daemon now:
     pkill -x swaybg
@@ -220,13 +232,13 @@ Use awww instead:
 new_case swaybg-hyprland
 rm "$c/detect.json"
 echo 'wayland-air-raid-map: swaybg is not supported: it cannot change the picture without a restart. Use awww instead. Run ./install.sh for the steps.' > "$c/detect.err"
-printf '%s\n' "{\"compositor\":\"hyprland\",\"needed\":true,\"file\":\"$c/home/.config/hypr/hyprland.lua\",\"line\":\"hl.on(\\\"hyprland.start\\\", function() hl.exec_cmd(\\\"awww-daemon\\\") end)\",\"present\":true}" > "$c/startline-for.json"
+printf '%s\n' "{\"compositor\":\"hyprland\",\"needed\":true,\"file\":\"$c/home/.config/hypr/hyprland.conf\",\"marker\":\"# added by wayland-air-raid-map\",\"line\":\"exec-once = awww-daemon\",\"present\":true}" > "$c/startline-for.json"
 run_install
 check 'swaybg prints awww steps for hyprland, line already present' 'swaybg is not supported: it cannot change the picture without a restart.
 Use awww instead:
 1. Install awww:
     sudo pacman -S --needed awww
-2. In ~/.config/hypr/hyprland.lua, remove the line that starts swaybg. The file already starts awww-daemon at each login.
+2. In ~/.config/hypr/hyprland.conf, remove the line that starts swaybg. The file already starts awww-daemon at each login.
 3. Stop swaybg and start awww-daemon now:
     pkill -x swaybg
     hyprctl dispatch exec awww-daemon
@@ -445,6 +457,40 @@ for end in newline none; do
     check_true "continued line ($end): the timer starts" grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
 done
 
+# graphical-session.target is active, but the session does not give SWAYSOCK to the
+# manager: the install imports it. The start line is still necessary at later logins.
+new_case target-without-socket
+mkdir -p "$(dirname "$config")"
+printf 'set $mod Mod4\n' > "$config"
+: > "$c/target.active"
+run_install --add-start-line
+check 'target without socket: status' 0 "$code"
+check_true 'target without socket: the install imports SWAYSOCK' test -e "$c/manager.SWAYSOCK"
+check_true 'target without socket: --add-start-line adds the line' test -n "$(added_marker)"
+check_true 'target without socket: the line is in the config' grep -qxF "$(cat "$c/startline.line")" "$config"
+
+# Without the option, the decision comes from the manager before the import.
+new_case target-without-socket-print
+: > "$c/target.active"
+run_install
+check_true 'target without socket, no option: the line is suggested' grep -qF 'Add this line to ~/.config/sway/config.' "$c/out"
+
+# A second run in the same session: the manager has SWAYSOCK from the first import, so
+# no line is necessary. An explicit --add-start-line still adds it.
+new_case second-run-same-session
+mkdir -p "$(dirname "$config")"
+printf 'set $mod Mod4\n' > "$config"
+: > "$c/target.active"
+run_install
+check_true 'second run: the first run imports SWAYSOCK' test -e "$c/manager.SWAYSOCK"
+run_install
+check_true 'second run, no option: no line is necessary' grep -q '^No start line is necessary' "$c/out"
+check 'second run, no option: the config is not changed' 'set $mod Mod4' "$(cat "$config")"
+run_install --add-start-line
+check 'second run with --add-start-line: status' 0 "$code"
+check_true 'second run with --add-start-line adds the line' test -n "$(added_marker)"
+check_true 'second run with --add-start-line: the line is in the config' grep -qxF "$(cat "$c/startline.line")" "$config"
+
 # --add-start-line edits only the line-based configs (Sway, hyprland.conf). A Lua or KDL
 # config is never edited: only the line is printed. The Lua config has a
 # final return after a "--" in a string, which a comment stripper would miss.
@@ -476,10 +522,17 @@ for format in lua kdl; do
     check "$format: status" 0 "$code"
     check "a $format config is never edited by --add-start-line" "$(cat "$c/original")" "$(cat "$config")"
     check "$format: only the line is printed" "Add this line to $show at the top level (outside any function, block or comment). --add-start-line does not edit $name files. The uninstall does not remove a line that you add by hand.
-    $line" "$(grep -A1 '^Add this line' "$c/out")"
+    $line
+If $show already starts the map, you need not add it again." "$(grep -A2 '^Add this line' "$c/out")"
     check_true "$format: no record" test ! -e "$state/start-line"
     check_true "$format: no backup" test ! -e "$config.wayland-air-raid-map.bak"
     check_true "$format: the timer starts" grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
+    # The line is printed even when the config has it: the install does not look.
+    echo "$line" >> "$config"
+    run_install
+    check "$format, no option, line in the config: the line is printed" "Add this line to $show. It starts the map at each login (the timer runs now):
+    $line
+If $show already starts the map, you need not add it again." "$(grep -A2 '^Add this line' "$c/out")"
 done
 config="$c/home/.config/sway/config"
 
