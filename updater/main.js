@@ -11,7 +11,7 @@
 // compositor has, so do not set it in a real session.
 import GLib from 'gi://GLib';
 import System from 'system';
-import {detectBackend} from '../backends/index.js';
+import {coverWarnings, detectBackend} from '../backends/index.js';
 import {detectCompositor} from '../compositors/index.js';
 import {monotonicMs, realRunner, RUN_BUDGET_MS} from './command.js';
 import {apiBase, createSession} from './net.js';
@@ -77,7 +77,10 @@ async function main() {
     }
     let result;
     try {
-        const backend = detectBackend(compositor.name, processNames());
+        const names = processNames();
+        const backend = detectBackend(compositor.name, names);
+        // swaybg or hyprpaper next to awww can cover the map: a warning in each run.
+        for (const text of coverWarnings(compositor.name, backend, names)) warn(text);
         const base = apiBase();
         result = await runOnce({
             session: createSession({base}),

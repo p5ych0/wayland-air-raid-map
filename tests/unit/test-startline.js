@@ -129,7 +129,14 @@ const opts = (env, table, extra = {}) => ({env, runner: fakeRunner(table), procN
 test('cli detect', async () => {
     const r = await runCli(['detect'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon'])}));
     assertEqual(r.status, 0);
-    assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww'});
+    assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww', covers: []});
+    assertEqual(r.stderr, '');
+});
+test('cli detect: swaybg or hyprpaper next to awww is a warning, not a failure', async () => {
+    const r = await runCli(['detect'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon', 'swaybg'])}));
+    assertEqual(r.status, 0);
+    assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww', covers: ['swaybg']});
+    assertEqual(/^wayland-air-raid-map: warning: swaybg runs too: /.test(r.stderr), true, r.stderr);
 });
 test('cli detect without compositor fails on stderr', async () => {
     const r = await runCli(['detect'], opts({}, []));

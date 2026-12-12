@@ -1049,6 +1049,26 @@ test('main runs once with awww and exits 0', () => withRun(async ({server, dir})
     assertEqual(server.hits.get('/api/v1/alerts'), 1);
 }));
 
+// swaybg next to awww: the map goes to awww, and each run warns in the journal that
+// swaybg can cover it. The run does not fail.
+test('main warns when swaybg runs next to awww-daemon', () => withRun(async ({server, dir}) => {
+    const env = mainEnv(dir, server);
+    writeScript(`${dir}/bin/swaybg`, '#!/bin/sh\nwhile :; do sleep 1; done\n');
+    const swaybg = Gio.Subprocess.new([`${dir}/bin/swaybg`], Gio.SubprocessFlags.NONE);
+    try {
+        await withDaemon(dir, async () => {
+            const result = await runMain(env);
+            assertEqual(result.status, 0, result.stderr);
+            assertTrue(/^wayland-air-raid-map: warning: swaybg runs too: it covers the map of awww [^\n]*swaymsg reload\. [^\n]*\n$/.test(result.stderr),
+                result.stderr);
+        });
+    } finally {
+        swaybg.send_signal(15);
+        swaybg.wait(null);
+    }
+    assertEqual(calls(dir).filter(line => line.startsWith('awww img')).length, 1);
+}));
+
 test('main warns about a bad label mode and still runs', () => withRun(async ({server, dir}) => {
     const env = {...mainEnv(dir, server), AIR_RAID_MAP_LABEL_MODE: 'sometimes'};
     await withDaemon(dir, async () => {

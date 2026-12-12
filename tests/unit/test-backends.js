@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 import {test, run, assertDeepEqual, assertEqual, assertTrue} from '../lib/assert.js';
-import {detectBackend, BACKEND_DISABLED} from '../../backends/index.js';
+import {coverWarnings, coveringPrograms, detectBackend, BACKEND_DISABLED} from '../../backends/index.js';
 
 const names = (...list) => new Set(list);
 const HYPRPAPER_OFF = 'hyprpaper on Hyprland is not supported in this version: it shows the background between ' +
-    'two pictures. Use awww (start awww-daemon; it wins when both run). See the README.';
+    'two pictures. Use awww: start awww-daemon, remove the line that starts hyprpaper, and run pkill -x hyprpaper ' +
+    '(hyprpaper can cover awww). See the README.';
 const message = fn => {
     try {
         fn();
@@ -54,10 +55,10 @@ test('hyprpaper on sway refused while hyprpaper is turned off on Hyprland', () =
 test('hyprpaper on hyprland', () => {
     assertEqual(detectBackend('hyprland', names('hyprpaper'), new Set()).name, 'hyprpaper');
 });
-test('awww wins over hyprpaper', () => {
+test('awww is chosen over hyprpaper', () => {
     assertEqual(detectBackend('hyprland', names('hyprpaper', 'awww-daemon')).name, 'awww');
 });
-test('supported daemon wins over swaybg', () => {
+test('awww is chosen over swaybg', () => {
     assertEqual(detectBackend('sway', names('swaybg', 'awww-daemon')).name, 'awww');
 });
 test('swww fallback', async () => {
@@ -83,6 +84,30 @@ test('disabled pair refused', () => {
         HYPRPAPER_OFF);
     assertEqual(message(() => detectBackend('niri', names('awww-daemon'), new Set(['niri/awww']))),
         'awww on niri is not supported in this version. See the README.');
+});
+// awww is chosen, but a background surface that is made later is drawn above it: Sway
+// starts swaybg again at each reload (docs/decisions/2026-12-12-backend-update-method.md).
+test('coveringPrograms: swaybg and hyprpaper next to awww', () => {
+    const awww = detectBackend('sway', names('awww-daemon'));
+    assertDeepEqual(coveringPrograms(awww, names('awww-daemon')), []);
+    assertDeepEqual(coveringPrograms(awww, names('awww-daemon', 'swaybg', 'hyprpaper', 'mpvpaper')), ['swaybg', 'hyprpaper']);
+    assertDeepEqual(coveringPrograms(detectBackend('sway', names('swww-daemon')), names('swww-daemon', 'swaybg')), ['swaybg']);
+    assertDeepEqual(coveringPrograms(detectBackend('hyprland', names('hyprpaper'), new Set()), names('hyprpaper', 'swaybg')), []);
+});
+test('coverWarnings: one line for each program, with the steps', () => {
+    const awww = detectBackend('sway', names('awww-daemon'));
+    assertDeepEqual(coverWarnings('sway', awww, names('awww-daemon', 'swaybg')), [
+        'swaybg runs too: it covers the map of awww when it starts after awww-daemon (Sway starts it again at each ' +
+        'reload). Remove the line that starts swaybg from the Sway config (in Sway: the "output * bg" line), then ' +
+        'stop swaybg: swaymsg reload. ./install.sh prints the steps.']);
+    assertDeepEqual(coverWarnings('niri', awww, names('awww-daemon', 'swaybg')), [
+        'swaybg runs too: it covers the map of awww when it starts after awww-daemon (Sway starts it again at each ' +
+        'reload). Remove the line that starts swaybg from the niri config (in Sway: the "output * bg" line), then ' +
+        'stop swaybg: pkill -x swaybg. ./install.sh prints the steps.']);
+    assertDeepEqual(coverWarnings('hyprland', awww, names('awww-daemon', 'hyprpaper')), [
+        'hyprpaper runs too: it can cover the map of awww. Remove the line that starts hyprpaper from the Hyprland ' +
+        'config, then stop hyprpaper: pkill -x hyprpaper. ./install.sh prints the steps.']);
+    assertDeepEqual(coverWarnings('hyprland', awww, names('awww-daemon')), []);
 });
 test('BACKEND_DISABLED is a Set', () => assertTrue(BACKEND_DISABLED instanceof Set));
 // hyprpaper 0.8.5 makes a new surface at each change, and Hyprland shows its background

@@ -287,6 +287,14 @@ that names the supported programs. If swaybg, mpvpaper, or wpaperd runs, the
 message says that it is not supported. While hyprpaper is turned off, the
 detection refuses hyprpaper, and the messages name only awww.
 
+When swaybg or hyprpaper runs next to `awww-daemon`, the detection chooses
+awww. The other program can still cover it: the compositor draws a
+background surface that is made later above an earlier one (Sway starts its
+swaybg again at each reload). The install goes on and prints the steps to
+stop the program and to remove its start line. Each run prints the same
+warning in the journal, and the run does not fail. See
+[`docs/decisions/2026-12-12-backend-update-method.md`](../../decisions/2026-12-12-backend-update-method.md).
+
 **awww:** `awww img -o OUT --resize crop --transition-type none FILE`. The
 picture keeps one file name for each picture group. The writer uses an atomic
 rename, as in the GNOME version.

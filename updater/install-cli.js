@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Helper for install.sh: gjs -m updater/install-cli.js <command> [args]
-//   detect           -> {compositor, backend}
+//   detect           -> {compositor, backend, covers}: covers are the programs that
+//                       can cover awww (swaybg, hyprpaper), with a warning on stderr
 //   startline [<name>...]
 //                    -> the startLine result for this session (spec 5.8). The names
 //                       count as absent from the manager environment: an earlier
@@ -23,7 +24,7 @@
 // Success: JSON on stdout, exit 0. Failure: one line on stderr, exit 1.
 import GLib from 'gi://GLib';
 import System from 'system';
-import {detectBackend} from '../backends/index.js';
+import {coveringPrograms, coverWarnings, detectBackend} from '../backends/index.js';
 import {detectCompositor, readMonitors} from '../compositors/index.js';
 import {PIXEL_CAP} from '../core/layout.js';
 import {realRunner} from './command.js';
@@ -123,7 +124,11 @@ export async function runCli(argv, {env, runner, procNames, readFile}) {
         switch (command) {
         case 'detect': {
             const compositor = requireCompositor(env);
-            return ok({compositor: compositor.name, backend: detectBackend(compositor.name, procNames).name});
+            const backend = detectBackend(compositor.name, procNames);
+            // swaybg or hyprpaper next to awww: a warning, and the install goes on.
+            const warnings = coverWarnings(compositor.name, backend, procNames);
+            return {...ok({compositor: compositor.name, backend: backend.name, covers: coveringPrograms(backend, procNames)}),
+                stderr: warnings.map(text => `${NAME}: warning: ${text}`).join('\n')};
         }
         case 'startline':
             return ok(await startLineCommand({env, runner, readFile}, null, args));

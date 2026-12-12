@@ -165,20 +165,56 @@ json_fields() {
         print(values.join("\n"));' "$@"
 }
 
+# The awww-daemon start line: sets AWWW_COMPOSITOR, AWWW_FILE, AWWW_LINE, AWWW_PRESENT
+# and AWWW_MARKER from install-cli.js startline-for awww-daemon. On a failure, it sets
+# AWWW_ERROR and returns 1.
+AWWW_COMPOSITOR='' AWWW_FILE='' AWWW_LINE='' AWWW_PRESENT='' AWWW_MARKER='' AWWW_ERROR=''
+awww_start_line() {
+    local json fields
+    local -a values
+    AWWW_ERROR='cannot find the config file for the awww-daemon line'
+    json=$(cli startline-for awww-daemon) || return 1
+    AWWW_ERROR='cannot read the result of install-cli.js startline-for awww-daemon'
+    fields=$(json_fields "$json" compositor file line present marker 2> /dev/null) || return 1
+    mapfile -t values <<< "$fields"
+    AWWW_COMPOSITOR=${values[0]:-} AWWW_FILE=${values[1]:-} AWWW_LINE=${values[2]:-} AWWW_PRESENT=${values[3]:-}
+    AWWW_MARKER=${values[4]:-}
+    [ -n "$AWWW_COMPOSITOR" ] && [ -n "$AWWW_FILE" ] && [ -n "$AWWW_LINE" ]
+}
+
+# remove_line_step <n> <program>: the step that removes the start line of the program
+# (swaybg or hyprpaper) and adds the awww-daemon line. Needs awww_start_line.
+remove_line_step() {
+    if [ "$2" = swaybg ] && [ "$AWWW_COMPOSITOR" = sway ]; then
+        printf '%s. In %s, remove the "output * bg" line or comment it out.' "$1" "$(show_path "$AWWW_FILE")"
+    else
+        printf '%s. In %s, remove the line that starts %s.' "$1" "$(show_path "$AWWW_FILE")" "$2"
+    fi
+    if [ "$AWWW_PRESENT" = true ]; then
+        echo ' The file already starts awww-daemon at each login.'
+    elif [ -n "$(config_format "$AWWW_MARKER")" ]; then
+        # The install does not look for the line in a Lua or KDL config.
+        echo ' If the file does not start awww-daemon yet, add this line, so that awww-daemon starts at each login:'
+        echo "    $AWWW_LINE"
+    else
+        echo ' Add this line, so that awww-daemon starts at each login:'
+        echo "    $AWWW_LINE"
+    fi
+}
+
+# stop_swaybg_commands: the commands that stop swaybg now. Sway starts its swaybg again
+# at a reload, and stops it when the config has no "output * bg" line.
+stop_swaybg_commands() {
+    case $AWWW_COMPOSITOR in
+        sway) echo '    swaymsg reload' ;;
+        *) echo '    pkill -x swaybg' ;;
+    esac
+}
+
 # Step 4, swaybg runs: print the steps to change to awww (spec 5.6) and stop. The
 # config line starts awww-daemon at the next logins only, so a step starts it now.
 swaybg_steps() {
-    local json fields compositor file line present marker
-    local -a values
-    json=$(cli startline-for awww-daemon) || die "cannot find the config file for the awww-daemon line"
-    fields=$(json_fields "$json" compositor file line present marker 2> /dev/null) ||
-        die "cannot read the result of install-cli.js startline-for awww-daemon"
-    mapfile -t values <<< "$fields"
-    compositor=${values[0]:-} file=${values[1]:-} line=${values[2]:-} present=${values[3]:-}
-    marker=${values[4]:-}
-    if [ -z "$compositor" ] || [ -z "$file" ] || [ -z "$line" ]; then
-        die "cannot read the result of install-cli.js startline-for awww-daemon"
-    fi
+    awww_start_line || die "$AWWW_ERROR"
     {
         echo 'swaybg is not supported: it cannot change the picture without a restart.'
         echo 'Use awww instead:'
@@ -188,41 +224,48 @@ swaybg_steps() {
         else
             echo '    awww is not packaged; see https://codeberg.org/LGFae/awww'
         fi
-        if [ "$compositor" = sway ]; then
-            printf '2. In %s, remove the "output * bg" line or comment it out.' "$(show_path "$file")"
-        else
-            printf '2. In %s, remove the line that starts swaybg.' "$(show_path "$file")"
-        fi
-        if [ "$present" = true ]; then
-            echo ' The file already starts awww-daemon at each login.'
-        elif [ -n "$(config_format "$marker")" ]; then
-            # The install does not look for the line in a Lua or KDL config.
-            echo ' If the file does not start awww-daemon yet, add this line, so that awww-daemon starts at each login:'
-            echo "    $line"
-        else
-            echo ' Add this line, so that awww-daemon starts at each login:'
-            echo "    $line"
-        fi
+        remove_line_step 2 swaybg
         echo '3. Stop swaybg and start awww-daemon now:'
-        case $compositor in
-            sway)
-                echo '    swaymsg reload'
-                echo '    swaymsg exec awww-daemon' ;;
+        stop_swaybg_commands
+        case $AWWW_COMPOSITOR in
+            sway) echo '    swaymsg exec awww-daemon' ;;
             hyprland)
-                echo '    pkill -x swaybg'
                 # With hyprland.lua, hyprctl dispatch takes a Lua expression.
-                if [ "$(config_format "$marker")" = Lua ]; then
+                if [ "$(config_format "$AWWW_MARKER")" = Lua ]; then
                     echo "    hyprctl eval 'hl.exec_cmd(\"awww-daemon\")'"
                 else
                     echo '    hyprctl dispatch exec awww-daemon'
                 fi ;;
-            *)
-                echo '    pkill -x swaybg'
-                echo '    niri msg action spawn -- awww-daemon' ;;
+            *) echo '    niri msg action spawn -- awww-daemon' ;;
         esac
         echo '4. Run ./install.sh again.'
     } >&2
     exit 1
+}
+
+# cover_steps <program>: swaybg or hyprpaper runs next to awww. awww is chosen, but a
+# background surface that is made later is drawn above it: print the steps to stop the
+# program (the steps 2 and 3 of swaybg_steps; awww-daemon runs already). The install
+# goes on. updater/main.js prints the same warning in each run.
+cover_steps() {
+    if ! awww_start_line; then
+        warn "$1 runs too and can cover the map of awww; stop it and remove its start line ($AWWW_ERROR)"
+        return 0
+    fi
+    {
+        case $1 in
+            swaybg)
+                echo "$APP: warning: swaybg runs too. The map goes to awww, but swaybg covers it when swaybg starts after awww-daemon (Sway starts swaybg again at each reload). Stop swaybg:"
+                remove_line_step 1 swaybg
+                echo '2. Stop swaybg now:'
+                stop_swaybg_commands ;;
+            *)
+                echo "$APP: warning: $1 runs too. The map goes to awww, but $1 can cover it. Stop $1:"
+                remove_line_step 1 "$1"
+                echo "2. Stop $1 now:"
+                echo "    pkill -x $1" ;;
+        esac
+    } >&2
 }
 
 # The XDG_CACHE_HOME in the installed service unit, or nothing. In a unit, %% is one %.
@@ -762,7 +805,8 @@ take_lock() {
 }
 
 install_app() {
-    local add=$1 errors message detected
+    local add=$1 errors message detected covers program
+    local -a programs
     # 1. to 4.: checks. A failure changes nothing.
     require_gjs
     "$GJS" -m "$SOURCE/updater/check-deps.js" || die "install the missing packages, then run ./install.sh again"
@@ -787,6 +831,8 @@ install_app() {
     rm -f "$errors"
     trap - EXIT
     COMPOSITOR=$(json_fields "$detected" compositor 2> /dev/null) || COMPOSITOR=
+    # swaybg or hyprpaper next to awww: "swaybg,hyprpaper" (the steps come at the end).
+    covers=$(json_fields "$detected" covers 2> /dev/null) || covers=
 
     # 5. to 9.
     take_lock
@@ -805,6 +851,12 @@ install_app() {
     start_line "$add" || warn "the start line step failed"
     echo "$APP: installed. The wallpaper shows the map within a few seconds."
     echo "$APP: to uninstall, run: ./install.sh --uninstall"
+    IFS=',' read -ra programs <<< "$covers"
+    for program in "${programs[@]}"; do
+        case $program in
+            swaybg | hyprpaper) cover_steps "$program" ;;
+        esac
+    done
 }
 
 # Clears the failed state of the units. A unit that is not loaded has no state:

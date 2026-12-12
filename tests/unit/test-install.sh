@@ -267,6 +267,31 @@ check_true 'swaybg asks for the awww-daemon line' grep -q 'install-cli.js startl
 check_true 'swaybg changes nothing' test ! -e "$c/home/.local"
 check 'swaybg does not touch systemd' '' "$(grep -E 'enable|start |daemon-reload' "$c/log")"
 
+# swaybg or hyprpaper next to awww: awww is chosen, but the other program can cover it.
+# The install goes on and prints the steps to stop it (the steps 2 and 3 of the swaybg
+# steps, without the start of awww-daemon, which runs).
+new_case cover-swaybg-sway
+echo '{"compositor":"sway","backend":"awww","covers":["swaybg"]}' > "$c/detect.json"
+printf '{"compositor":"sway","needed":true,"file":"%s","line":"exec awww-daemon","present":false}\n' "$c/home/.config/sway/config" > "$c/startline-for.json"
+run_install
+check 'swaybg next to awww: the install goes on' 0 "$code"
+check_true 'swaybg next to awww: installed' grep -q ': installed\.' "$c/out"
+check 'swaybg next to awww: the steps' 'wayland-air-raid-map: warning: swaybg runs too. The map goes to awww, but swaybg covers it when swaybg starts after awww-daemon (Sway starts swaybg again at each reload). Stop swaybg:
+1. In ~/.config/sway/config, remove the "output * bg" line or comment it out. Add this line, so that awww-daemon starts at each login:
+    exec awww-daemon
+2. Stop swaybg now:
+    swaymsg reload' "$err"
+
+new_case cover-hyprpaper
+echo '{"compositor":"hyprland","backend":"awww","covers":["hyprpaper"]}' > "$c/detect.json"
+printf '%s\n' "{\"compositor\":\"hyprland\",\"needed\":true,\"file\":\"$c/home/.config/hypr/hyprland.conf\",\"marker\":\"# added by wayland-air-raid-map\",\"line\":\"exec-once = awww-daemon\",\"present\":true}" > "$c/startline-for.json"
+run_install
+check 'hyprpaper next to awww: the install goes on' 0 "$code"
+check 'hyprpaper next to awww: the steps' 'wayland-air-raid-map: warning: hyprpaper runs too. The map goes to awww, but hyprpaper can cover it. Stop hyprpaper:
+1. In ~/.config/hypr/hyprland.conf, remove the line that starts hyprpaper. The file already starts awww-daemon at each login.
+2. Stop hyprpaper now:
+    pkill -x hyprpaper' "$(grep -v 'banner\|monitor sizes' "$c/err")"
+
 new_case swaybg-niri
 rm "$c/detect.json"
 printf 'ID=fedora\n' > "$c/os-release"
