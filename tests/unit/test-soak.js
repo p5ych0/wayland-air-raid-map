@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: MIT
+// The soak tools of tests/leak: the watcher soak.sh and the sampler soak-sampler.sh.
+// Adapted from gnome-air-raid-map 0.1.1 tests/unit/test-soak.js. No container and no VM
+// starts: soak.sh runs with a fake run.sh (SOAK_RUN), a fake podman and a fake ssh, and
+// the sampler runs with fake system commands and a fake proc folder.
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import {test, run, assertEqual, assertTrue} from '../lib/assert.js';
+import {removeTree} from '../lib/files.js';
+
+const path = name => GLib.filename_from_uri(GLib.Uri.resolve_relative(import.meta.url, name, GLib.UriFlags.NONE))[0];
+const SOAK = path('../leak/soak.sh');
+const SAMPLER = path('../leak/soak-sampler.sh');
+const LIMIT_S = 40;
+const TICKS = Number(new TextDecoder().decode(GLib.spawn_command_line_sync('getconf CLK_TCK')[1]).trim());
+
+function write(file, text, mode = 0o644) {
+    GLib.mkdir_with_parents(GLib.path_get_dirname(file), 0o700);
+    GLib.file_set_contents(file, text);
+    Gio.File.new_for_path(file).set_attribute_uint32('unix::mode', mode, Gio.FileQueryInfoFlags.NONE, null);
+}
+const read = file => (GLib.file_test(file, GLib.FileTest.EXISTS)
+    ? new TextDecoder().decode(GLib.file_get_contents(file)[1]) : null);
+const lines = text => (text ?? '').split('\n').filter(line => line);
+
+// The names in a folder, sorted; none if it does not exist.
+function listDir(folder) {
+    if (!GLib.file_test(folder, GLib.FileTest.IS_DIR)) return [];
+    const names = [];
+    const children = Gio.File.new_for_path(folder).enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+    for (let info = children.next_file(null); info !== null; info = children.next_file(null)) names.push(info.get_name());
+    children.close(null);
+    return names.sort();
+}
+
+// The fake run.sh of one role. The behavior comes from $FAKE/behavior-<role>:
+//   ok       the sampler writes a sample every second for 3 s, then "sampler end"
+//   stall    one sample that is 100 s old, and no end
+//   die      samples, and the machine stops after 2 s without "sampler end"
+//   fail     run.sh exits 1 after it made the machine
+//   slow     like ok, but the run takes 30 s (for SIGTERM during the start)
+// A container is a folder: its name is the folder; it runs until the file "halted" is
+// there. A VM is a sleep process (the QEMU pid file) and a folder $FAKE/vm-<port> (its /out).
+const RUN = `#!/bin/bash
+role=$(basename "$WAYLAND_TEST_OUT")
+behavior=$(cat "$FAKE/behavior-$role")
+mkdir -p "$WAYLAND_TEST_OUT"
+if [ "$1" = hyprland ]; then
+    port=$((RANDOM + 10000))
+    out=$FAKE/vm-$port
+    mkdir -p "$out"
+    sleep 60 & echo $! > "$out.pid"
+    : > "$FAKE/disk-$port"
+    echo "vm $port $out.pid $FAKE/disk-$port" > "$WAYLAND_TEST_MACHINE_FILE"
+else
+    out=$WAYLAND_TEST_OUT
+    container=$FAKE/container-$role
+    mkdir -p "$container"
+    echo "container $container" > "$WAYLAND_TEST_MACHINE_FILE"
+fi
+echo "$WAYLAND_TEST_SOAK_ROLE $WAYLAND_TEST_SOAK_SECONDS $WAYLAND_TEST_SOAK_PERIOD" > "$out/args"
+printf '# epoch\\telapsed_s\\n' > "$out/samples.tsv"
+# An updater: three runs, with two picture changes.
+if [ "$WAYLAND_TEST_SOAK_ROLE" = updater ]; then
+    for p in a:1 a:1 a:2; do
+        printf '1\\twayland-air-raid-map.service\\tid\\tsuccess\\t0\\t0.3\\t1\\t0\\t1\\t%s\\n' "$p" >> "$out/runs.tsv"
+    done
+fi
+case $behavior in
+    fail) exit 1 ;;
+    slow) sleep 30 ;;
+    stall) printf '%s\\t0\\n' $(($(date +%s) - 100)) >> "$out/samples.tsv"; exit 0 ;;
+esac
+(
+    for i in 1 2 3; do printf '%s\\t%s\\n' "$(date +%s)" "$i" >> "$out/samples.tsv"; sleep 1; done
+    if [ "$behavior" = die ]; then
+        if [ -n "\${container:-}" ]; then touch "$container/halted"; else kill "$(cat "$out.pid")"; fi
+    else
+        echo "sampler end" >> "$out/sampler.log"
+    fi
+) > /dev/null 2>&1 &
+`;
+
+const PODMAN = `#!/bin/bash
+case $1 in
+    inspect) if [ -e "\${!#}/halted" ]; then echo false; else echo true; fi ;;
+    rm) for name in "$@"; do [ -d "$name" ] && { echo "$name" >> "$FAKE/removed"; touch "$name/halted"; }; done; true ;;
+    *) echo "fake podman: $*" >&2; exit 1 ;;
+esac
+`;
+
+// ssh -i KEY -p PORT <options> tester@127.0.0.1 <command>
+const SSH = `#!/bin/bash
+while [ $# -gt 1 ]; do
+    case $1 in -p) port=$2; shift 2 ;; -i | -o) shift 2 ;; *) shift ;; esac
+done
+case $1 in
+    *'tar -C /out -cf - .'*) tar -C "$FAKE/vm-$port" -cf - . 2> /dev/null; true ;;
+    *'/out/target'*) sed -n 's/^echo \\([0-9]*\\) .*/\\1/p' <<< "$1" > "$FAKE/vm-$port/target" ;;
+    *poweroff*) echo "$port" >> "$FAKE/poweroff"; kill "$(cat "$FAKE/vm-$port.pid")" ;;
+    *) exit 1 ;;
+esac
+`;
+
+// Runs soak.sh <seconds> <roles> with the behaviors. signalAfter: send SIGTERM to soak.sh
+// after that many seconds. Returns the exit status, soak.log, the files of the soak folder
+// and the fake records.
+function soakWith(behaviors, {env = {}, signalAfter = null} = {}) {
+    const dir = GLib.dir_make_tmp('air-raid-soak-XXXXXX');
+    try {
+        const fake = `${dir}/fake`;
+        write(`${dir}/bin/run.sh`, RUN, 0o755);
+        write(`${dir}/bin/podman`, PODMAN, 0o755);
+        write(`${dir}/bin/ssh`, SSH, 0o755);
+        for (const [role, behavior] of Object.entries(behaviors)) write(`${fake}/behavior-${role}`, behavior);
+        const launcher = new Gio.SubprocessLauncher({
+            flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE,
+        });
+        const settings = {
+            PATH: `${dir}/bin:${GLib.getenv('PATH')}`, FAKE: fake, TMPDIR: dir,
+            SOAK_RUN: `${dir}/bin/run.sh`, SOAK_OUT_DIR: `${dir}/out`, SOAK_POLL: '1', SOAK_COPY: '1',
+            SOAK_CHECKPOINT: '2', SOAK_HOST_LOAD: '1', ...env,
+        };
+        for (const [name, value] of Object.entries(settings)) launcher.setenv(name, value, true);
+        launcher.unsetenv('SOAK_SELF_COPY');
+        const roles = Object.keys(behaviors);
+        const script = signalAfter === null
+            ? `exec bash "${SOAK}" 5 ${roles.join(' ')}`
+            : `bash "${SOAK}" 5 ${roles.join(' ')} & soak=$!; sleep ${signalAfter}; kill -TERM $soak; wait $soak`;
+        const process = launcher.spawnv(['timeout', `${LIMIT_S}`, 'bash', '-c', script]);
+        const [, output] = process.communicate_utf8(null, null);
+        const soakDir = `${dir}/out/soak-latest`;
+        const result = {
+            status: process.get_exit_status(), output,
+            log: lines(read(`${soakDir}/soak.log`)),
+            removed: lines(read(`${fake}/removed`)).map(name => GLib.path_get_basename(name)),
+            poweroff: lines(read(`${fake}/poweroff`)),
+            done: read(`${soakDir}/done`), aborted: read(`${soakDir}/aborted`),
+            copy: read(`${soakDir}/soak.sh`),
+            info: read(`${soakDir}/info.txt`),
+            hostLoad: lines(read(`${soakDir}/host-load.tsv`)),
+            // Read now: the folder goes in the finally block.
+            files: Object.fromEntries(['hyprland-updater/samples.tsv', 'hyprland-updater/sampler.log', 'sway-control/args',
+                'sway-control/target', 'hyprland-control/target']
+                .map(name => [name, read(`${soakDir}/${name}`)])),
+            disks: [], qemu: [],
+        };
+        for (const role of roles) {
+            const machine = (read(`${soakDir}/${role}.machine`) ?? '').trim().split(' ');
+            if (machine[0] === 'vm') {
+                result.disks.push(GLib.file_test(machine[3], GLib.FileTest.EXISTS));
+                result.qemu.push(machine[2]);
+            }
+        }
+        result.lock = GLib.file_test(`${dir}/out/soak.lock`, GLib.FileTest.EXISTS);
+        return result;
+    } finally {
+        // The fake QEMU processes of the test.
+        GLib.spawn_command_line_sync(`sh -c 'cat "${dir}"/fake/vm-*.pid 2> /dev/null | xargs -r kill 2> /dev/null; true'`);
+        removeTree(dir);
+    }
+}
+
+const failLines = log => log.filter(line => / FAIL: /.test(line));
+
+test('soak.sh starts each role, copies the files of a VM, and stops every machine at the end', () => {
+    const r = soakWith({'sway-updater': 'ok', 'sway-control': 'ok', 'hyprland-updater': 'ok'});
+    assertEqual(failLines(r.log).length, 0, `FAIL lines:\n${r.output}`);
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertTrue(r.done !== null, 'the file done');
+    assertEqual(r.aborted, null, 'the file aborted');
+    assertEqual(r.removed.sort().join(' '), 'container-sway-control container-sway-updater', 'removed containers');
+    assertEqual(r.poweroff.length, 1, 'VM poweroffs');
+    assertEqual(r.disks.join(' '), 'false', 'the VM disk is deleted');
+    // The files of the VM came over ssh.
+    assertEqual(lines(r.files['hyprland-updater/samples.tsv']).length, 4, 'samples of the VM role');
+    assertTrue((r.files['hyprland-updater/sampler.log'] ?? '').includes('sampler end'), 'sampler.log of the VM role');
+    assertEqual((r.files['sway-control/args'] ?? '').trim(), 'control 5 60', 'the role variables of run.sh');
+    assertTrue(r.log.some(line => / done; evaluate with: /.test(line)), r.output);
+    assertTrue(r.copy !== null && r.copy === read(SOAK), 'soak.sh runs a copy of itself in the soak folder');
+    assertTrue(/^role sway-updater sway awww updater 5 60$/m.test(r.info), `info.txt:\n${r.info}`);
+    assertTrue(r.hostLoad.length >= 2 && /^\d+\t[\d.]+\t/.test(r.hostLoad[1]), `host-load.tsv: ${r.hostLoad}`);
+    assertTrue(!r.lock, 'the lock file is gone');
+});
+
+test('soak.sh gives each control the picture changes of its updater', () => {
+    const r = soakWith({'sway-updater': 'ok', 'sway-control': 'ok', 'hyprland-updater': 'ok', 'hyprland-control': 'ok'});
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertEqual((r.files['sway-control/target'] ?? '').trim(), '2', 'the target of the container control');
+    assertEqual((r.files['hyprland-control/target'] ?? '').trim(), '2', 'the target of the VM control');
+});
+
+test('the hyprpaper control runs at most the soak time, every 30 s', () => {
+    const r = soakWith({'hyprpaper-control': 'ok'}, {env: {SOAK_HYPRPAPER_SECONDS: '7200'}});
+    assertTrue(/^role hyprpaper-control hyprland hyprpaper control 5 30$/m.test(r.info), `info.txt:\n${r.info}`);
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+});
+
+test('the watcher reports a sampler that stopped', () => {
+    const r = soakWith({'sway-updater': 'stall', 'sway-control': 'ok'}, {env: {SOAK_MAX_SAMPLE_AGE: '3'}, signalAfter: 8});
+    const stopped = r.log.filter(line => / FAIL: sway-updater: the sampler stopped \(the last sample is \d+ s old, more than 3 s\)/.test(line));
+    assertEqual(stopped.length, 1, `FAIL lines for the sampler:\n${r.output}`);
+    assertTrue(!r.log.some(line => / FAIL: sway-control: the sampler/.test(line)), r.output);
+});
+
+test('the watcher reports a machine that stops before the end of its sampler', () => {
+    const r = soakWith({'sway-updater': 'die', 'hyprland-control': 'die', 'sway-control': 'ok'});
+    for (const role of ['sway-updater', 'hyprland-control'])
+        assertTrue(r.log.some(line => line.includes(`FAIL: ${role}: the machine stopped before the end of its sampler`)), r.output);
+    assertTrue(r.done !== null, 'the soak ends');
+    assertEqual(r.status, 1, 'exit status');
+});
+
+test('a role that does not start stops the machines that run, and the soak', () => {
+    const r = soakWith({'sway-updater': 'ok', 'hyprland-updater': 'ok', 'sway-control': 'fail'});
+    assertTrue(r.log.some(line => line.includes('FAIL: sway-control: the machine did not start the soak')), r.output);
+    assertTrue(r.aborted !== null, 'the file aborted');
+    assertEqual(r.removed.sort().join(' '), 'container-sway-control container-sway-updater', 'removed containers');
+    assertEqual(r.poweroff.length, 1, 'VM poweroffs');
+    assertEqual(r.status, 1, 'exit status');
+});
+
+test('SIGTERM stops every machine and writes the file aborted', () => {
+    const r = soakWith({'sway-updater': 'ok', 'hyprland-control': 'slow'}, {signalAfter: 3});
+    assertTrue(r.log.some(line => line.includes('FAIL: soak.sh got SIGTERM')), r.output);
+    assertTrue(r.aborted !== null, 'the file aborted');
+    assertEqual(r.removed.join(' '), 'container-sway-updater', 'removed containers');
+    assertEqual(r.status, 143, 'exit status');
+});
+
+// The sampler, with fake system commands. The fake systemctl gives a new run of the updater
+// every 2 s (the InvocationID is the time / 2) that has ended; the picture file is in the
+// fake runtime folder. pgrep gives the fake daemon PID; its smaps_rollup and stat are in the
+// fake proc folder.
+const SAMPLER_FAKES = {
+    id: 'echo 2000',
+    getent: 'echo "tester:x:2000:2000::$HOME_DIR:/bin/bash"',
+    runuser: 'shift 5; while [[ $1 == *=* ]]; do shift; done; exec "$@"',
+    pgrep: 'echo 777',
+    journalctl: 'echo "2026-12-12T00:00:00.000000+00:00 host gjs[1]: a line"',
+    systemctl: `shift 2
+        props=() value=0
+        while [ $# -gt 0 ]; do
+            case $1 in --timestamp=*) ;; --value) value=1 ;; -p) props+=("$2"); shift ;; -p*) props+=("\${1#-p}") ;; *) unit=$1 ;; esac
+            shift
+        done
+        id=run-$(($(date +%s) / 2))
+        [ "$unit" = wayland-air-raid-map.service ] || id=
+        for prop in "\${props[@]}"; do
+            case $prop in
+                InvocationID) v=$id ;; ActiveState) v=inactive ;; Result) v=success ;; ExecMainStatus) v=0 ;;
+                ExecMainStartTimestamp) v=@$(date +%s) ;; ExecMainStartTimestampMonotonic) v=1000000 ;;
+                ExecMainExitTimestampMonotonic) v=1400000 ;; MemoryPeak) v=41943040 ;; MemorySwapPeak) v=0 ;;
+                CPUUsageNSec) v=150000000 ;; *) v= ;;
+            esac
+            if [ $value = 1 ]; then echo "$v"; else echo "$prop=$v"; fi
+        done`,
+    awww: 'printf "%s\\n" "$*" >> "$FAKE_LOG"; cksum < "\${!#}" | cut -d" " -f1 >> "$FAKE_LOG"',
+    hyprctl: 'printf "%s\\n" "$*" >> "$FAKE_LOG"; ls "$CONTROL_DIR" >> "$FAKE_LOG"',
+};
+
+function samplerWith(role, backend, {target = null} = {}) {
+    const dir = GLib.dir_make_tmp('air-raid-sampler-XXXXXX');
+    try {
+        for (const [name, body] of Object.entries(SAMPLER_FAKES)) write(`${dir}/bin/${name}`, `#!/bin/bash\n${body}\n`, 0o755);
+        write(`${dir}/proc/777/smaps_rollup`, 'Rss: 90000 kB\nPss: 60000 kB\nPss_Anon: 40000 kB\nPss_File: 5000 kB\nPss_Shmem: 15000 kB\n');
+        write(`${dir}/proc/777/stat`, '777 (awww-daemon) S 1 1 1 0 -1 0 0 0 0 0 250 50 0 0 20 0 3 0 100 0 0\n');
+        write(`${dir}/proc/loadavg`, '0.50 0.40 0.30 1/200 999\n');
+        write(`${dir}/proc/meminfo`, 'MemTotal: 4000000 kB\nMemAvailable: 3000000 kB\n');
+        write(`${dir}/runtime/wayland-air-raid-map/picture-1920x1080@1.png`, 'png');
+        write(`${dir}/a.png`, 'picture a');
+        write(`${dir}/b.png`, 'picture b');
+        GLib.mkdir_with_parents(`${dir}/out`, 0o700);
+        if (target !== null) GLib.file_set_contents(`${dir}/out/target`, `${target}\n`);
+        GLib.file_set_contents(`${dir}/out/session.env`, `WAYLAND_DISPLAY=wayland-1\0XDG_RUNTIME_DIR=${dir}/runtime\0`);
+        const launcher = new Gio.SubprocessLauncher({
+            flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE,
+        });
+        const settings = {
+            PATH: `${dir}/bin:${GLib.getenv('PATH')}`, HOME_DIR: dir, FAKE_LOG: `${dir}/calls`,
+            CONTROL_DIR: `${dir}/runtime/soak-control`,
+            SOAK_OUT: `${dir}/out`, SOAK_PROC: `${dir}/proc`, SOAK_RUNTIME: `${dir}/runtime`,
+            SOAK_CURSOR_DIR: dir, SOAK_POWEROFF: '0', SOAK_TICK: '1', SOAK_SAMPLE: '1',
+        };
+        for (const [name, value] of Object.entries(settings)) launcher.setenv(name, value, true);
+        const process = launcher.spawnv(['timeout', '30', 'bash', SAMPLER, '4', role, backend, 'HEADLESS-1', '1',
+            `${dir}/a.png`, `${dir}/b.png`]);
+        const [, output] = process.communicate_utf8(null, null);
+        const table = name => lines(read(`${dir}/out/${name}`)).filter(line => !line.startsWith('#')).map(line => line.split('\t'));
+        return {
+            status: process.get_exit_status(), output, samples: table('samples.tsv'), runs: table('runs.tsv'),
+            sets: table('sets.tsv'), calls: lines(read(`${dir}/calls`)), log: lines(read(`${dir}/out/sampler.log`)),
+            journal: lines(read(`${dir}/out/journal.txt`)), dir,
+            inode: Gio.File.new_for_path(`${dir}/runtime/wayland-air-raid-map/picture-1920x1080@1.png`)
+                .query_info('unix::inode', Gio.FileQueryInfoFlags.NONE, null).get_attribute_uint64('unix::inode'),
+            controlFiles: listDir(`${dir}/runtime/soak-control`),
+        };
+    } finally {
+        removeTree(dir);
+    }
+}
+
+test('the updater sampler records the wallpaper program and the runs with their pictures', () => {
+    const r = samplerWith('updater', 'awww');
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertTrue(r.samples.length >= 4, `samples: ${r.samples.length}`);
+    const s = r.samples[0];
+    // PID, PSS, anonymous, shmem, RSS, CPU (300 ticks), load, MemAvailable.
+    assertEqual(s.slice(2, 10).join(' '), `777 60000 40000 15000 90000 ${(300 / TICKS).toFixed(2)} 0.50 3000000`,
+        'the first sample');
+    assertTrue(r.runs.length >= 1, `runs: ${r.runs.length}; output:\n${r.output}`);
+    const run1 = r.runs[0];
+    assertEqual(run1.slice(1, 9).join(' '), 'wayland-air-raid-map.service ' + run1[2] + ' success 0 0.400 41943040 0 150000000', 'the run line');
+    assertEqual(run1[9], `picture-1920x1080@1.png:${r.inode}`, 'the pictures of the run');
+    assertTrue(r.journal.some(line => line.includes('gjs[1]: a line')), `journal: ${r.journal}`);
+    assertTrue(r.log.some(line => / sampler end$/.test(line)), `sampler.log: ${r.log}`);
+    assertEqual(r.sets.length, 0, 'sets');
+});
+
+test('the awww control sets the two pictures in turn through one stable file', () => {
+    const r = samplerWith('control', 'awww');
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertTrue(r.sets.length >= 3, `sets: ${r.sets.length}; output:\n${r.output}`);
+    assertTrue(r.sets.every(s => s[2] === '0' && s[4].endsWith('/soak-control/picture-1920x1080@1.png')), `sets: ${r.sets}`);
+    const commands = r.calls.filter((_, i) => i % 2 === 0);
+    const sums = r.calls.filter((_, i) => i % 2 === 1);
+    assertTrue(commands.every(c => /^img -o HEADLESS-1 --resize crop --transition-type none \S+\/soak-control\/picture-1920x1080@1\.png$/.test(c)),
+        `awww calls: ${commands}`);
+    assertTrue(sums[0] !== sums[1] && sums[0] === sums[2], `the pictures alternate: ${sums}`);
+    assertEqual(r.controlFiles.join(' '), 'picture-1920x1080@1.png', 'the files of the control folder');
+    assertEqual(r.runs.length, 0, 'runs');
+});
+
+test('a control with a target sets a picture as many times as the target says', () => {
+    // The period of 1 s would give 4 or 5 sets in 4 s.
+    const r = samplerWith('control', 'awww', {target: 2});
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertEqual(r.sets.length, 2, `sets: ${r.sets}`);
+});
+
+test('the hyprpaper control uses a new file for each change and deletes the old one', () => {
+    const r = samplerWith('control', 'hyprpaper');
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertTrue(r.sets.length >= 3, `sets: ${r.sets.length}`);
+    const files = r.sets.map(s => s[4]);
+    assertEqual(new Set(files).size, files.length, `a new name for each set: ${files}`);
+    const commands = r.calls.filter(c => c.startsWith('hyprpaper '));
+    assertTrue(commands.every(c => /^hyprpaper wallpaper HEADLESS-1, \S+\/picture-1920x1080@1-\d+\.png, cover$/.test(c)),
+        `hyprctl calls: ${commands}`);
+    assertEqual(r.controlFiles.length, 1, `files left: ${r.controlFiles}`);
+});
+
+await run();

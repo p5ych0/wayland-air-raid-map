@@ -15,6 +15,7 @@
 #   it. To test the pair again, remove it from BACKEND_DISABLED in the working tree first:
 #   run.sh uses the working tree (a read-only mount or a copy), not a commit.
 #   scenarios (default, in this order): install layouts flicker banner session-end uninstall
+#   (the scenario soak is not in the default list: tests/leak/soak.sh starts it)
 #   The scenarios share one container and run in the given order. A scenario that
 #   needs the program installs it first if it is not installed.
 # Output: TAP on stdout (numbered "ok"/"not ok" lines, "#" lines, and the plan line at
@@ -26,6 +27,9 @@
 #                       file with "{}" when the default credentials are stale)
 #   WAYLAND_TEST_KEEP=1 keeps the container or the VM after the run (its name or ssh
 #                       port is printed)
+#   WAYLAND_TEST_OUT    the output folder (default tests/wayland/out/<compositor>-<backend>)
+#   WAYLAND_TEST_MACHINE_FILE  a file for the machine: "container <name>", or
+#                       "vm <ssh port> <QEMU pid file> <disk>" (tests/leak/soak.sh)
 #   WAYLAND_TEST_*      go into the test machine: WAYLAND_TEST_LAYOUTS (scenarios/layouts.sh),
 #                       WAYLAND_TEST_NO_INSTALL=1 (session-lib.sh, ensure_installed),
 #                       WAYLAND_TEST_HYPRLAND_LUA (session-hyprland.sh)
@@ -55,7 +59,8 @@ for scenario in "${scenarios[@]}"; do
     [ -f "$here/scenarios/$scenario.sh" ] || { echo "no scenario: $here/scenarios/$scenario.sh" >&2; exit 2; }
 done
 
-out="$here/out/$compositor-$backend"
+# WAYLAND_TEST_OUT: another output folder (tests/leak/soak.sh gives one for each role).
+out=${WAYLAND_TEST_OUT:-$here/out/$compositor-$backend}
 rm -rf "$out"
 mkdir -p "$out"
 
@@ -114,6 +119,8 @@ podman run -d --rm --name "$container" --systemd=always --privileged --shm-size=
     -v "$repo:/repo:ro" -v "$out:/out" \
     "$tag" /sbin/init > /dev/null
 trap remove EXIT
+# WAYLAND_TEST_MACHINE_FILE: the file gets "container <name>" (tests/leak/soak.sh).
+[ -z "${WAYLAND_TEST_MACHINE_FILE:-}" ] || echo "container $container" > "$WAYLAND_TEST_MACHINE_FILE"
 
 # No podman exec before systemd has moved itself into init.scope: an exec process
 # joins the cgroup of PID 1, and while a process is in the root cgroup of the

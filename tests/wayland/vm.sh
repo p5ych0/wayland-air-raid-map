@@ -190,9 +190,11 @@ vm_run() {
     disk=$VM_CACHE/run-$$.qcow2
     (cd "$VM_CACHE" && qemu-img create -q -f qcow2 -b provisioned.qcow2 -F qcow2 "run-$$.qcow2") || return 1
     vm_boot "$disk" "$out/vm" || return 1
+    # WAYLAND_TEST_MACHINE_FILE (run.sh): tests/leak/soak.sh finds the VM there.
+    [ -z "${WAYLAND_TEST_MACHINE_FILE:-}" ] || echo "vm $VM_PORT $VM_PIDFILE $disk" > "$WAYLAND_TEST_MACHINE_FILE"
     echo "# vm: ssh port $VM_PORT, $(vm_ssh uname -r), memory $VM_MEMORY MiB, $VM_CPUS CPUs"
     tar -C "$repo" --exclude=./.git --exclude=./tests/wayland/out --exclude=./tests/wayland/.cache \
-        --exclude=./tests/leak/.cache --exclude=./.superpowers --exclude=./.worktrees -cf - . |
+        --exclude=./tests/leak/.cache --exclude=./tests/leak/out --exclude=./.superpowers --exclude=./.worktrees -cf - . |
         vm_ssh 'sudo rm -rf /repo /out && sudo mkdir -p /repo /out && sudo tar -C /repo -xf - && sudo chown -R root:root /repo' ||
         return 1
     env+=("FLICKER_RUNS=${FLICKER_RUNS:-100}")
