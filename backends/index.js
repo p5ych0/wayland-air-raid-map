@@ -41,6 +41,14 @@ function useMessage(disabled) {
     return `Use ${enabledPrograms(disabled).map(p => p.backend).join(' or ')}.`;
 }
 
+// hyprpaper on a compositor other than Hyprland. While hyprland/hyprpaper is turned off,
+// hyprpaper is not supported anywhere.
+function hyprpaperElsewhereMessage(disabled, display) {
+    return disabled.has('hyprland/hyprpaper')
+        ? 'hyprpaper is not supported in this version. Use awww (start awww-daemon). See the README.'
+        : `hyprpaper is supported only on Hyprland. Use awww on ${display}.`;
+}
+
 function disabledMessage(pair, backendName, display) {
     const reason = DISABLED_REASON[pair];
     return reason
@@ -58,7 +66,7 @@ export function detectBackend(compositorName, names, disabled = BACKEND_DISABLED
         backend = makeAwww('swww');
     else if (names.has('hyprpaper')) {
         if (compositorName !== 'hyprland')
-            throw new Error(`hyprpaper is supported only on Hyprland. Use awww on ${display}.`);
+            throw new Error(hyprpaperElsewhereMessage(disabled, display));
         backend = hyprpaper;
     }
     if (backend === null) {

@@ -40,10 +40,16 @@ test('swaybg is reported before mpvpaper', () => {
     assertEqual(message(() => detectBackend('sway', names('mpvpaper', 'swaybg'))).startsWith('swaybg is not supported'), true);
 });
 test('hyprpaper on sway refused', () => {
-    assertEqual(message(() => detectBackend('sway', names('hyprpaper'))),
+    assertEqual(message(() => detectBackend('sway', names('hyprpaper'), new Set())),
         'hyprpaper is supported only on Hyprland. Use awww on Sway.');
-    assertEqual(message(() => detectBackend('niri', names('hyprpaper'))),
+    assertEqual(message(() => detectBackend('niri', names('hyprpaper'), new Set())),
         'hyprpaper is supported only on Hyprland. Use awww on niri.');
+});
+test('hyprpaper on sway refused while hyprpaper is turned off on Hyprland', () => {
+    for (const compositor of ['sway', 'niri']) {
+        assertEqual(message(() => detectBackend(compositor, names('hyprpaper'))),
+            'hyprpaper is not supported in this version. Use awww (start awww-daemon). See the README.');
+    }
 });
 test('hyprpaper on hyprland', () => {
     assertEqual(detectBackend('hyprland', names('hyprpaper'), new Set()).name, 'hyprpaper');
