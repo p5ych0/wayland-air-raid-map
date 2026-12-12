@@ -14,18 +14,47 @@ original wallpaper idea belongs to FullyRealist. This project brings the idea
 to Hyprland, Sway, and niri on Linux. It draws a native map from NEPTUN's
 public alert, threat, and boundary data.
 
-**Other desktops:**
-
-- KDE Plasma 6: use [plasma-air-raid-map](https://github.com/p5ych0/plasma-air-raid-map).
-- GNOME: use [gnome-air-raid-map](https://github.com/p5ych0/gnome-air-raid-map).
-  This project uses the map code of the GNOME version 0.1.1.
-
 ![The air-raid map as the Sway wallpaper](docs/images/wayland-air-raid-map.png)
 
 Sway 1.12 with awww 0.12.1 in the headless test container, one 1920×1080
 output, live NEPTUN data (12 December 2026, 04:00 UTC).
 
-## Supported compositors and wallpaper programs
+## Requirements
+
+- Arch Linux or a derivative. We test only on Arch.
+- Hyprland, Sway, or niri, with awww.
+- A systemd user session.
+- Internet access to `neptun.in.ua` over HTTPS, and the system CA
+  certificates (package `ca-certificates`).
+
+The program needs no root access, no browser, no Node.js, and no API key.
+
+The installer checks for the items in this table. If one is missing, the
+install prints the package name and stops. It prints `sudo` commands, but it
+never runs them.
+
+| Item | Arch package | Fedora package | Debian and Ubuntu package |
+|---|---|---|---|
+| `gjs` | `gjs` | `gjs` | `gjs` |
+| libsoup 3 | `libsoup3` | `libsoup3` | `gir1.2-soup-3.0` |
+| Pango and PangoCairo | `pango` | `pango` | `gir1.2-pango-1.0` |
+| Cairo | `gobject-introspection-runtime` | `gobject-introspection` | `gir1.2-freedesktop` |
+| `flock` | `util-linux` | `util-linux` | `util-linux` |
+
+The installer also finds the wallpaper program that runs. On Arch, awww is in
+the package `awww`.
+
+To install these packages on Arch:
+
+```sh
+sudo pacman -S --needed gjs libsoup3 pango gobject-introspection-runtime util-linux awww ca-certificates
+```
+
+**Fedora, Debian, and Ubuntu are not tested.** The installer knows their
+package names, so Sway users on these systems can use it. These systems have
+no awww package. Build awww from [its source](https://codeberg.org/LGFae/awww).
+
+### Supported compositors and wallpaper programs
 
 The updater uses the wallpaper program that runs in your session. It does
 not start a second wallpaper program.
@@ -50,14 +79,14 @@ The test machines are in
 The results are in
 [docs/decisions/2026-12-12-backend-update-method.md](docs/decisions/2026-12-12-backend-update-method.md).
 
-### hyprpaper on Hyprland: turned off
+#### hyprpaper on Hyprland: turned off
 
 hyprpaper 0.8.5 makes a new surface for each new picture. Between the old
 surface and the new surface, Hyprland shows its background. This flash
 occurred in each of 100 test updates, also with the animations turned off.
 So this version does not use hyprpaper.
 
-If hyprpaper runs on Hyprland, the install stops with this message:
+If hyprpaper runs on Hyprland, the installer stops with this message:
 
 ```
 hyprpaper on Hyprland is not supported in this version: it shows the background between two pictures. Use awww: start awww-daemon, remove the line that starts hyprpaper, and run pkill -x hyprpaper (hyprpaper can cover awww). See the README.
@@ -77,7 +106,7 @@ To use awww on Hyprland:
    stop hyprpaper: `pkill -x hyprpaper`.
 5. Run `./install.sh` again.
 
-### awww next to hyprpaper or swaybg
+#### awww next to hyprpaper or swaybg
 
 When `awww-daemon` runs, the updater uses awww, also when hyprpaper or
 swaybg runs too. But the other program can cover the map: the compositor
@@ -86,7 +115,7 @@ starts its swaybg again at each `swaymsg reload`. In the Sway test, swaybg
 then covered awww. In that case, `awww query` shows the map, each run
 succeeds, and you see your old wallpaper.
 
-So, when hyprpaper or swaybg runs next to awww, the install continues and
+So, when hyprpaper or swaybg runs next to awww, the installer continues and
 prints the steps to stop it. Each run also writes the same warning to the
 journal (`journalctl --user -u wayland-air-raid-map.service`). The steps:
 
@@ -97,10 +126,10 @@ journal (`journalctl --user -u wayland-air-raid-map.service`). The steps:
 - hyprpaper: remove the line that starts hyprpaper, then run
   `pkill -x hyprpaper`.
 
-### swaybg: not supported
+#### swaybg: not supported
 
 swaybg cannot change the picture without a restart. So the updater does not
-support it. When swaybg runs, the install stops and prints the steps to
+support it. When swaybg runs, the installer stops and prints the steps to
 change to awww. For Sway on Arch, the steps are:
 
 ```
@@ -128,44 +157,9 @@ swaybg. Step 3 gives the commands for your compositor:
 
 mpvpaper and wpaperd are also not supported.
 
-## Requirements
-
-- Arch Linux or a derivative. We test only on Arch.
-- Hyprland, Sway, or niri, with awww.
-- A systemd user session.
-- Internet access to `neptun.in.ua` over HTTPS, and the system CA
-  certificates (package `ca-certificates`).
-
-The program needs no root access, no browser, no Node.js, and no API key.
-
-The install checks for the items in this table. If one is missing, the
-install prints the package name and stops. It prints `sudo` commands, but it
-never runs them.
-
-| Item | Arch package | Fedora package | Debian and Ubuntu package |
-|---|---|---|---|
-| `gjs` | `gjs` | `gjs` | `gjs` |
-| libsoup 3 | `libsoup3` | `libsoup3` | `gir1.2-soup-3.0` |
-| Pango and PangoCairo | `pango` | `pango` | `gir1.2-pango-1.0` |
-| Cairo | `gobject-introspection-runtime` | `gobject-introspection` | `gir1.2-freedesktop` |
-| `flock` | `util-linux` | `util-linux` | `util-linux` |
-
-The install also finds the wallpaper program that runs. On Arch, awww is in
-the package `awww`.
-
-To install these packages on Arch:
-
-```sh
-sudo pacman -S --needed gjs libsoup3 pango gobject-introspection-runtime util-linux awww ca-certificates
-```
-
-**Fedora, Debian, and Ubuntu are not tested.** The install knows their
-package names, so Sway users on these systems can use it. These systems have
-no awww package. Build awww from [its source](https://codeberg.org/LGFae/awww).
-
 ## Install
 
-Run the install in your compositor session, as your normal user. Do not use
+Run the installer in your compositor session, as your normal user. Do not use
 `sudo`.
 
 ```sh
@@ -174,16 +168,16 @@ cd wayland-air-raid-map
 ./install.sh
 ```
 
-The install prints `wayland-air-raid-map: installed.` The wallpaper shows
+The installer prints `wayland-air-raid-map: installed.` The wallpaper shows
 the map within a few seconds.
 
 Only one install or uninstall can run at a time. If another one runs, the
 install stops with `another install or uninstall is running`. Wait until the
 other one ends, then run the command again.
 
-Run the install in a terminal of the running session. A tmux or ssh shell of
+Run the installer in a terminal of the running session. A tmux or ssh shell of
 an earlier session can keep the socket variable of a compositor that is gone.
-Then the install stops with
+Then the installer stops with
 `the Sway socket is not live; run ./install.sh from a terminal in the running session`
 (or the name of your compositor).
 
@@ -196,15 +190,15 @@ journalctl --user -u wayland-air-raid-map.service -n 20
 
 ### The start line
 
-The install starts the timer now. It also checks whether the timer starts at
+The installer starts the timer now. It also checks whether the timer starts at
 your next login.
 
 - If `graphical-session.target` is active and has the variables of your
-  compositor, no start line is necessary. The install prints
+  compositor, no start line is necessary. The installer prints
   `No start line is necessary: graphical-session.target is active; the timer starts with it.`
   This is usual for Hyprland 0.57 after a normal login, and for niri when
   `niri-session` starts it.
-- Else, the install prints one line for you to add to your compositor
+- Else, the installer prints one line for you to add to your compositor
   config. Sway has no session target, so Sway always needs the line.
 
 Example for Sway:
@@ -223,11 +217,11 @@ The line for each compositor:
 | Hyprland older than 0.55 | `~/.config/hypr/hyprland.conf` | `exec-once = /home/user/.local/share/wayland-air-raid-map/start` |
 | niri | `~/.config/niri/config.kdl`, or the file in `NIRI_CONFIG` | `spawn-at-startup "/home/user/.local/share/wayland-air-raid-map/start"` |
 
-The install prints the exact line, with your home folder. We did not test
+The installer prints the exact line, with your home folder. We did not test
 Hyprland older than 0.55.
 
-If the Sway config or `hyprland.conf` already has the line, the install
-says so. The install does not look for the line in `hyprland.lua` or
+If the Sway config or `hyprland.conf` already has the line, the installer
+says so. The installer does not look for the line in `hyprland.lua` or
 `config.kdl`. For these files, it prints the line and this note: "If <file>
 already starts the map, you need not add it again."
 
@@ -237,19 +231,42 @@ already starts the map, you need not add it again."
 ./install.sh --add-start-line
 ```
 
-With this option, the install adds the line for you, but only to the Sway
+With this option, the installer adds the line for you, but only to the Sway
 config and `hyprland.conf`. It adds the line also when
 `graphical-session.target` makes the line unnecessary:
 
 - It writes a backup of the file first, and prints the backup path.
 - It adds a marker comment above the line.
-- The uninstall removes only the lines that the install added.
+- The uninstall removes only the lines that the installer added.
 - It does not create a config file that does not exist.
 
-The install does not edit `hyprland.lua` or the niri `config.kdl`. For these
+The installer does not edit `hyprland.lua` or the niri `config.kdl`. For these
 files, it prints the line. Add the line at the top level (outside any
 function, block or comment). The uninstall does not remove a line that you
 add by hand.
+
+### Other desktops of the same user
+
+KDE Plasma and GNOME also start `graphical-session.target`, so the timer
+starts there too. The user manager then has no compositor variable
+(`HYPRLAND_INSTANCE_SIGNATURE`, `SWAYSOCK`, or `NIRI_SOCKET`). systemd skips
+each run: the updater does not start, nothing fails, and no banner shows.
+In such a desktop, systemd logs one info line every 30 seconds, and there is
+no run and no failure:
+`Air raid map wallpaper update skipped, no trigger condition checks were met.`
+
+### At login
+
+The first run can come before the compositor starts `awww-daemon`. If no
+wallpaper program runs and the session started less than 20 seconds ago, the
+run prints `waiting for the wallpaper program` and ends without an error.
+The next run shows the map.
+
+### When the compositor exits
+
+The timer stops when your session ends. With `graphical-session.target`,
+systemd stops it. Without the target, the next run finds that the compositor
+socket is gone and stops the timer.
 
 ### Update
 
@@ -259,7 +276,7 @@ git pull
 ./install.sh
 ```
 
-The install replaces the program. It keeps the wallpaper that it saved at
+The installer replaces the program. It keeps the wallpaper that it saved at
 the first install.
 
 ### Uninstall
@@ -306,12 +323,12 @@ is the start line, and only with `--add-start-line`.
 
 | Location | Written by | Content |
 |---|---|---|
-| `~/.local/share/wayland-air-raid-map/` | Install | The program, the start command `start`, and the failure banner |
-| `~/.config/systemd/user/` | Install | The units `wayland-air-raid-map.service`, `wayland-air-raid-map.timer`, and `wayland-air-raid-map-failed.service` |
-| `~/.local/state/wayland-air-raid-map/` | Install | The saved wallpaper, the list of added start lines, and the names of the imported session variables |
+| `~/.local/share/wayland-air-raid-map/` | Installer | The program, the start command `start`, and the failure banner |
+| `~/.config/systemd/user/` | Installer | The units `wayland-air-raid-map.service`, `wayland-air-raid-map.timer`, and `wayland-air-raid-map-failed.service` |
+| `~/.local/state/wayland-air-raid-map/` | Installer | The saved wallpaper, the list of added start lines, and the names of the imported session variables |
 | `~/.cache/wayland-air-raid-map/` | Updater | The NEPTUN boundary files |
 | `$XDG_RUNTIME_DIR/wayland-air-raid-map/` | Updater | The pictures and the state file. This folder is in RAM, and the system deletes it at logout. |
-| Your Sway config or `hyprland.conf` | Install, only with `--add-start-line` | The start line, its marker comment, and a backup of the file (`<file>.wayland-air-raid-map.bak`). The uninstall keeps the backup. |
+| Your Sway config or `hyprland.conf` | Installer, only with `--add-start-line` | The start line, its marker comment, and a backup of the file (`<file>.wayland-air-raid-map.bak`). The uninstall keeps the backup. |
 | `~/.local/state/wayland-air-raid-map-start-line.left` | Uninstall | The start lines that the uninstall could not remove. The next install or uninstall tries them again. |
 | `~/.local/state/wayland-air-raid-map-saved-wallpaper.json` | Uninstall | The saved wallpaper, if the uninstall could not put it back |
 | `$XDG_RUNTIME_DIR/wayland-air-raid-map.install.lock` | Install and uninstall | The lock: one install or uninstall at a time. The system deletes it at logout. |
@@ -331,7 +348,7 @@ monitor. If a monitor shows another file, the run shows the map there again.
 So a wallpaper that you set with `awww img` stays only until the next run.
 To use your own wallpaper again, uninstall the program.
 
-## What the picture shows
+## What the map shows
 
 The picture is the same as in the GNOME version 0.1.1:
 
@@ -348,10 +365,12 @@ The picture is the same as in the GNOME version 0.1.1:
   **Дотримуйтеся офіційних сигналів тривоги.** (Follow official air-raid
   alerts.)
 
+### Stale data
+
 The picture never shows old data as current data. After a failed request,
 or 90 seconds after the last valid response, the picture marks the data as
 stale. The GNOME README gives
-[the full rules](https://github.com/p5ych0/gnome-air-raid-map#what-the-picture-shows).
+[the full rules](https://github.com/p5ych0/gnome-air-raid-map#stale-data).
 
 ### Failure banner
 
@@ -360,29 +379,6 @@ A run fails only on an error of its own. For example, a run fails at the
 the failure banner from the GNOME version, on the map background color. The
 banner says **НЕ ОНОВЛЮЄТЬСЯ** (not updating). The next good run puts the
 live map back.
-
-### Other desktops of the same user
-
-KDE Plasma and GNOME also start `graphical-session.target`, so the timer
-starts there too. The user manager then has no compositor variable
-(`HYPRLAND_INSTANCE_SIGNATURE`, `SWAYSOCK`, or `NIRI_SOCKET`). systemd skips
-each run: the updater does not start, nothing fails, and no banner shows.
-In such a desktop, systemd logs one info line every 30 seconds, and there is
-no run and no failure:
-`Air raid map wallpaper update skipped, no trigger condition checks were met.`
-
-### At login
-
-The first run can come before the compositor starts `awww-daemon`. If no
-wallpaper program runs and the session started less than 20 seconds ago, the
-run prints `waiting for the wallpaper program` and ends without an error.
-The next run shows the map.
-
-### When the compositor exits
-
-The timer stops when your session ends. With `graphical-session.target`,
-systemd stops it. Without the target, the next run finds that the compositor
-socket is gone and stops the timer.
 
 ## Multiple monitors
 
@@ -502,10 +498,10 @@ The test results that decided the design are in [docs/decisions/](docs/decisions
   threats, and the oblast and raion boundaries.
 - The updater sends only GET requests, and it runs at most once every
   30 seconds. Each run requests `/api/v1/alerts` and `/api/v1/threats`.
-- The updater checks the boundary files at most once an hour.
-- This repository does not contain NEPTUN's GeoJSON files. The updater
-  downloads them and keeps them in `~/.cache/wayland-air-raid-map/`. The
-  boundary data belongs to its owners (OpenStreetMap and others).
+- The updater checks the boundary files at most once an hour, with a
+  conditional request. It keeps them in `~/.cache/wayland-air-raid-map/`.
+- This repository does not contain NEPTUN's GeoJSON files. The boundary
+  data belongs to its owners (OpenStreetMap and others).
 - Each map shows the attribution **Дані: neptun.in.ua**.
 
 See [NEPTUN's API documentation](https://neptun.in.ua/developers) and
@@ -515,13 +511,23 @@ NEPTUN is an information aggregator, not an official alert system. The
 provider controls the availability and the accuracy of the data.
 **Follow official air-raid alerts.**
 
+## Other desktops
+
+- KDE Plasma 6: [plasma-air-raid-map](https://github.com/p5ych0/plasma-air-raid-map),
+  a native wallpaper plugin.
+- GNOME: [gnome-air-raid-map](https://github.com/p5ych0/gnome-air-raid-map),
+  a wallpaper updater with a systemd user timer.
+- Hyprland, Sway, and niri: this project, a wallpaper updater with a systemd user timer and awww.
+
 ## Credits and license
 
 - Original live-wallpaper idea: [FullyRealist/LivelyAirRaidAlert](https://github.com/FullyRealist/LivelyAirRaidAlert).
-- KDE Plasma 6 version, whose map, data rules, and threat symbols the GNOME
-  version ports: [p5ych0/plasma-air-raid-map](https://github.com/p5ych0/plasma-air-raid-map).
-- GNOME version, whose map code this project copies:
-  [p5ych0/gnome-air-raid-map](https://github.com/p5ych0/gnome-air-raid-map).
+- The map, the data rules, and the threat icons come from the KDE Plasma 6
+  version, [p5ych0/plasma-air-raid-map](https://github.com/p5ych0/plasma-air-raid-map).
+  The GNOME version, [p5ych0/gnome-air-raid-map](https://github.com/p5ych0/gnome-air-raid-map),
+  ports them. The Hyprland, Sway, and niri version,
+  [p5ych0/wayland-air-raid-map](https://github.com/p5ych0/wayland-air-raid-map),
+  copies the map code of the GNOME version 0.1.1.
 - Alert, threat, and map-boundary data: [NEPTUN](https://neptun.in.ua/),
   under its provider terms.
 - This project: MIT license. See [LICENSE](LICENSE).
