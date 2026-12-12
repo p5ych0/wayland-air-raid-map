@@ -367,7 +367,7 @@ session.
    (section 4.2), with the config file path. Example for Sway:
 
    ```
-   Add this line to ~/.config/sway/config, then reload Sway:
+   Add this line to ~/.config/sway/config. It starts the map at each login (the timer runs now):
        exec ~/.local/share/wayland-air-raid-map/start
    ```
 

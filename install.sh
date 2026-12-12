@@ -156,15 +156,6 @@ json_get() {
     json_fields "$1" "$2"
 }
 
-# The message for a compositor config change, for each compositor.
-reload_text() {
-    case $1 in
-        sway) echo ', then reload Sway' ;;
-        hyprland) echo ', then reload Hyprland' ;;
-        *) echo '' ;;
-    esac
-}
-
 # Step 4, swaybg runs: print the steps to change to awww (spec 5.6) and stop. The
 # config line starts awww-daemon at the next logins only, so a step starts it now.
 swaybg_steps() {
@@ -279,7 +270,7 @@ add_start_line() {
 # Step 8: the start line (spec 5.8). A failure here does not stop the install:
 # the timer starts now in any case. The caller ignores the status.
 start_line() {
-    local add=$1 compositor=$2 json fields needed reason file line present
+    local add=$1 json fields needed reason file line present
     local -a values
     if ! json=$(cli startline) || ! fields=$(json_fields "$json" needed reason file line present); then
         warn "cannot find out if a start line is necessary: the map starts now, but maybe not at the next login"
@@ -302,7 +293,8 @@ start_line() {
     if [ "$add" -eq 1 ]; then
         add_start_line "$file" "$line" && return 0
     fi
-    echo "Add this line to $(show_path "$file")$(reload_text "$compositor"):"
+    # The line runs at the next login. No reload runs an exec line, and the timer runs now.
+    echo "Add this line to $(show_path "$file"). It starts the map at each login (the timer runs now):"
     echo "    $line"
 }
 
@@ -433,7 +425,7 @@ import_session() {
 }
 
 install_app() {
-    local add=$1 detected errors message compositor
+    local add=$1 errors message
     # 1. to 4.: checks. A failure changes nothing.
     require_gjs
     "$GJS" -m "$SOURCE/updater/check-deps.js" || die "install the missing packages, then run ./install.sh again"
@@ -443,7 +435,7 @@ install_app() {
     check_quoted_value "$CACHE_HOME"
     errors=$(mktemp)
     trap 'rm -f "$errors"' EXIT
-    if ! detected=$(cli detect 2> "$errors"); then
+    if ! cli detect > /dev/null 2> "$errors"; then
         message=$(cat "$errors")
         case ${message#"$APP: "} in
             "$SWAYBG_PREFIX"*) swaybg_steps ;;
@@ -454,13 +446,12 @@ install_app() {
     fi
     rm -f "$errors"
     trap - EXIT
-    compositor=$(json_get "$detected" compositor)
 
     # 5. to 9.
     save_wallpaper
     install_program
     install_units
-    start_line "$add" "$compositor" || warn "the start line step failed"
+    start_line "$add" || warn "the start line step failed"
     import_session
     systemctl --user start "$TIMER"
     timer_stopped=0

@@ -251,11 +251,19 @@ systemctl --user daemon-reload
 systemctl --user enable wayland-air-raid-map.timer
 systemctl --user import-environment SWAYSOCK
 systemctl --user start wayland-air-raid-map.timer' "$(grep '^systemctl' "$c/log")"
-check 'install: start line message' "Add this line to ~/.config/sway/config, then reload Sway:
+check 'install: start line message' "Add this line to ~/.config/sway/config. It starts the map at each login (the timer runs now):
     exec $c/home/.local/share/wayland-air-raid-map/start" "$(grep -A1 '^Add this line' "$c/out")"
 check_true 'install: the config is not created' test ! -e "$config"
 check_true 'install: no start-line record' test ! -e "$state/start-line"
 check_true 'install: no new or old program left' test ! -e "$app.new" -a ! -e "$app.old"
+
+# The start line works from the next login: no compositor reload runs it.
+new_case hyprland-message
+echo '{"compositor":"hyprland","backend":"awww"}' > "$c/detect.json"
+printf '%s' "$c/home/.config/hypr/hyprland.lua" > "$c/startline.file"
+run_install
+check 'hyprland: start line message' "Add this line to ~/.config/hypr/hyprland.lua. It starts the map at each login (the timer runs now):" \
+    "$(grep '^Add this line' "$c/out")"
 
 # The timer starts now, so its runs need the session variables in the user manager now
 # (spec 5.8, step 6). The start command gives them only at the next login.
