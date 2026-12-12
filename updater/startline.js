@@ -12,6 +12,13 @@ const LUA = ['--'];
 const HASH = ['#'];
 const KDL = ['//', '/-'];
 
+// The text before the command on a start line. A key binding or another mention of
+// the path is not a start line (spec 5.8, step 4).
+const SWAY_START = before => /^\s*exec(?:_always)?\s/.test(before);
+const CONF_START = before => /^\s*exec(?:-once)?\s*=/.test(before);
+const KDL_START = before => /^\s*spawn(?:-sh)?-at-startup\s/.test(before);
+const LUA_START = before => before.includes('hl.exec_cmd(') && !before.includes('hl.bind');
+
 // 'v0.57.0' or '0.57.0' to [0, 57]; null if the text has no version.
 function parseVersion(text) {
     const match = /^v?(\d+)\.(\d+)/.exec(String(text ?? '').trim());
@@ -42,14 +49,14 @@ export function startTarget({compositor, hyprlandVersion = null, home, cmd, conf
     switch (compositor) {
     case 'hyprland':
         if (usesLua(hyprlandVersion)) {
-            return {file: `${configHome}/hypr/hyprland.lua`, markers: LUA, forms: [inString(inShell(cmd)), inString(cmd)],
+            return {file: `${configHome}/hypr/hyprland.lua`, markers: LUA, starts: LUA_START, forms: [inString(inShell(cmd)), inString(cmd)],
                 line: `hl.on("hyprland.start", function() hl.exec_cmd("${inString(inShell(cmd))}") end)`};
         }
-        return {file: `${configHome}/hypr/hyprland.conf`, markers: HASH, forms: [inShell(cmd), `"${inString(cmd)}"`, cmd], line: `exec-once = ${inShell(cmd)}`};
+        return {file: `${configHome}/hypr/hyprland.conf`, markers: HASH, starts: CONF_START, forms: [inShell(cmd), `"${inString(cmd)}"`, cmd], line: `exec-once = ${inShell(cmd)}`};
     case 'sway':
-        return {file: `${configHome}/sway/config`, markers: HASH, forms: [inShell(cmd), `"${inString(cmd)}"`, cmd], line: `exec ${inShell(cmd)}`};
+        return {file: `${configHome}/sway/config`, markers: HASH, starts: SWAY_START, forms: [inShell(cmd), `"${inString(cmd)}"`, cmd], line: `exec ${inShell(cmd)}`};
     case 'niri':
-        return {file: niriConfig || `${configHome}/niri/config.kdl`, markers: KDL, forms: [inString(cmd)], line: `spawn-at-startup "${inString(cmd)}"`};
+        return {file: niriConfig || `${configHome}/niri/config.kdl`, markers: KDL, starts: KDL_START, forms: [inString(cmd)], line: `spawn-at-startup "${inString(cmd)}"`};
     default:
         throw new Error(`Unknown compositor: ${compositor}`);
     }
@@ -58,13 +65,13 @@ export function startTarget({compositor, hyprlandVersion = null, home, cmd, conf
 // The next character after the command must end the token.
 const TOKEN_END = /^(?:$|[\s"')\;])/;
 
-// True if one of the forms is on a line, and no comment marker comes before it.
-function hasCommand(configText, forms, markers) {
+// True if one of the forms is on a start line, and no comment marker comes before it.
+function hasCommand(configText, forms, markers, starts) {
     for (const line of String(configText ?? '').split(/\r?\n/)) {
         for (const form of forms) {
             for (let at = line.indexOf(form); at >= 0; at = line.indexOf(form, at + 1)) {
                 const before = line.slice(0, at);
-                if (markers.some(m => before.includes(m))) continue;
+                if (markers.some(m => before.includes(m)) || !starts(before)) continue;
                 if (TOKEN_END.test(line.slice(at + form.length))) return true;
             }
         }
@@ -77,5 +84,5 @@ export function startLine({compositor, hyprlandVersion = null, targetActive, man
     if (targetActive && managerEnv?.[variable])
         return {needed: false, reason: 'graphical-session.target is active; the timer starts with it'};
     const target = startTarget({compositor, hyprlandVersion, home, cmd, configHome, niriConfig});
-    return {needed: true, file: target.file, line: target.line, present: hasCommand(configText, target.forms, target.markers)};
+    return {needed: true, file: target.file, line: target.line, present: hasCommand(configText, target.forms, target.markers, target.starts)};
 }

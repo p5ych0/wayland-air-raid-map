@@ -119,7 +119,7 @@ test('a command that only starts with the path does not match', () => {
     assertEqual(go({configText: `exec ${CMD}-old\n`}).present, false);
     assertEqual(go({configText: `exec ${CMD}x\n`}).present, false);
     assertEqual(go({configText: `exec ${CMD}\n`}).present, true);
-    assertEqual(go({configText: `bindsym a exec ${CMD}; foo\n`}).present, true);
+    assertEqual(go({configText: `exec ${CMD}; foo\n`}).present, true);
 });
 test('CRLF config', () => {
     assertEqual(go({configText: `set $a 1\r\nexec ${CMD}\r\n`}).present, true);
@@ -246,6 +246,31 @@ test('cli startline uses XDG_DATA_HOME for the start command, in the line and th
     assertEqual(out(defaultPath).present, false, 'the line for ~/.local/share is not the installed program');
     const empty = await runCli(['startline'], opts({SWAYSOCK: '/s', HOME, XDG_DATA_HOME: ''}, table));
     assertEqual(out(empty).line, `exec ${CMD}`);
+});
+
+test('only a start line counts as present, not a key binding or another mention', () => {
+    const lua = {compositor: 'hyprland', hyprlandVersion: '0.57.0'};
+    const conf = {compositor: 'hyprland', hyprlandVersion: '0.54.0'};
+    const niri = {compositor: 'niri'};
+    const cases = [
+        [{}, `bindsym $mod+m exec ${CMD}`, false],
+        [{}, `for_window [app_id="x"] exec ${CMD}`, false],
+        [{}, `set $start ${CMD}`, false],
+        [{}, `  exec ${CMD}`, true],
+        [{}, `exec_always ${CMD}`, true],
+        [conf, `bind = SUPER, M, exec, ${CMD}`, false],
+        [conf, `$start = ${CMD}`, false],
+        [conf, `exec-once = ${CMD}`, true],
+        [conf, `exec-once=${CMD}`, true],
+        [conf, `exec = ${CMD}`, true],
+        [niri, `Mod+M { spawn "${CMD}"; }`, false],
+        [niri, `    spawn-at-startup "${CMD}"`, true],
+        [lua, `hl.bind("SUPER + M", function() hl.exec_cmd("${CMD}") end)`, false],
+        [lua, `local start = "${CMD}"`, false],
+        [lua, `    hl.exec_cmd("${CMD}")`, true],
+    ];
+    for (const [extra, text, expected] of cases)
+        assertEqual(go({...extra, configText: `${text}\n`}).present, expected, text);
 });
 
 run();
