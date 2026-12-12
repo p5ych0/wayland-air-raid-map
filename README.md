@@ -367,7 +367,8 @@ KDE Plasma and GNOME also start `graphical-session.target`, so the timer
 starts there too. The user manager then has no compositor variable
 (`HYPRLAND_INSTANCE_SIGNATURE`, `SWAYSOCK`, or `NIRI_SOCKET`). systemd skips
 each run: the updater does not start, nothing fails, and no banner shows.
-The journal gets one line for each skipped run:
+In such a desktop, systemd logs one info line every 30 seconds, and there is
+no run and no failure:
 `Air raid map wallpaper update skipped, no trigger condition checks were met.`
 
 ### At login
