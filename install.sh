@@ -21,9 +21,9 @@ SAVED=$STATEDIR/saved-wallpaper.json
 # it with the newer wallpaper. The install does not read it.
 KEPT=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-saved-wallpaper.json
 # The record of the start lines that --add-start-line added: entries of three lines,
-# the config file, the marker line and the start line. The marker is a comment in the
-# syntax of the config (install-cli.js startline gives it). No release has written
-# another format, so there is no migration.
+# the config file, the marker line and the start line. The marker line is the "#" marker
+# from install-cli.js startline, a space and the addition id (addition_id). No release
+# has written another format, so there is no migration.
 START_RECORD=$STATEDIR/start-line
 # The entries that an uninstall could not remove, outside STATEDIR, in the same
 # format. The next install takes them into its record, and the next uninstall tries
@@ -44,8 +44,10 @@ usage() {
 Usage: ./install.sh [--add-start-line]
        ./install.sh --uninstall
 Installs wayland-air-raid-map for the current user, or uninstalls it.
-  --add-start-line  add the start line to the compositor config (the script
-                    writes a backup first)
+  --add-start-line  add the start line to the compositor config. It edits only
+                    the Sway config and hyprland.conf (the script writes a
+                    backup first). For hyprland.lua and the niri config.kdl,
+                    it prints the line that you must add by hand.
   --uninstall       stop the timer, put back the saved wallpaper, and delete
                     all files
   --help            show this help
@@ -326,14 +328,19 @@ add_start_line() {
     [[ $file == /* ]] || { warn "the config path is not absolute: $file"; return 1; }
     format=$(config_format "$marker")
     if [ -n "$format" ]; then
-        echo "Add these lines to $(show_path "$file") at the top level (outside any function, block or comment). --add-start-line does not edit $format files."
-        echo "    $marker"
+        echo "Add this line to $(show_path "$file") at the top level (outside any function, block or comment). --add-start-line does not edit $format files. The uninstall does not remove a line that you add by hand."
         echo "    $line"
         return 0
     fi
     if [ ! -f "$file" ]; then
         echo "$(show_path "$file") does not exist, so the script did not add the start line."
         echo "Copy the default config of your compositor there, then add this line:"
+        echo "    $line"
+        return 0
+    fi
+    # An appended line would join a last line that continues on the next line.
+    if [[ $(tail -n 1 -- "$file") == *\\ ]]; then
+        echo "The last line of $(show_path "$file") ends with \\, so the script did not add the start line. Add it on its own line in $(show_path "$file"):"
         echo "    $line"
         return 0
     fi
@@ -357,8 +364,8 @@ add_start_line() {
     echo "Backup of the old file: $(show_path "$backup")"
 }
 
-# Step 8: the start line (spec 5.8). A failure here does not stop the install:
-# the timer starts now in any case. The caller ignores the status.
+# Step 8: the start line (spec 5.8). It runs after the timer starts and the install is
+# complete. A failure here does not stop the install. The caller ignores the status.
 start_line() {
     local add=$1 json fields needed reason file marker line present
     local -a values
@@ -466,6 +473,13 @@ recover_failed_install() {
         fi
         if [ "$units_changed" -eq 1 ]; then
             restore_old_units || program_broken=1
+        fi
+        if [ "$swapped_out" -eq 1 ] && [ "$program_broken" -eq 0 ]; then
+            echo "The install failed. The previous install is back." >&2
+        elif [ "$swapped_out" -eq 1 ]; then
+            echo "The install failed. The previous install is not complete." >&2
+        elif [ "$swapped_in" -eq 1 ]; then
+            echo "The install failed. Nothing is installed." >&2
         fi
     fi
     if [ "$installed" -eq 0 ] && [ "$timer_stopped" -eq 1 ]; then
@@ -624,12 +638,14 @@ install_app() {
     adopt_left_pairs
     install_program
     install_units
-    start_line "$add" || warn "the start line step failed"
     import_session
     # The old program and units stay until the timer starts: if it does not, the EXIT
     # trap puts them back.
     systemctl --user start "$TIMER"
     finish_install
+    # After the install is complete, so that a failed install leaves no start line
+    # that points at a deleted program.
+    start_line "$add" || warn "the start line step failed"
     echo "$APP: installed. The wallpaper shows the map within a few seconds."
     echo "$APP: to uninstall, run: ./install.sh --uninstall"
 }

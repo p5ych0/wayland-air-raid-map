@@ -365,4 +365,13 @@ test('kdl block comments nest', () => {
     assertEqual(go({compositor: 'niri', configText: `/* not closed\n${niriLine}\n`}).present, false, 'not closed');
 });
 
+test('kdl: a /* in a line comment or a string does not open a block', () => {
+    const niriLine = `spawn-at-startup "${CMD}"`;
+    assertEqual(go({compositor: 'niri', configText: `// see /* x\n${niriLine}\n`}).present, true, 'line comment');
+    assertEqual(go({compositor: 'niri', configText: `title "a /* b"\n${niriLine}\n`}).present, true, 'string');
+    assertEqual(go({compositor: 'niri', configText: `title "a \\" /* b"\n${niriLine}\n`}).present, true, 'string with an escaped quote');
+    assertEqual(go({compositor: 'niri', configText: `${niriLine} // note /* x\n`}).present, true, 'line comment after the line');
+    assertEqual(go({compositor: 'niri', configText: `/* "a */\n${niriLine}\n`}).present, true, 'a quote in a block comment');
+});
+
 run();

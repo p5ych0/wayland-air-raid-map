@@ -43,12 +43,24 @@ const LUA_BLOCK = /--\[(=*)\[[\s\S]*?\]\1\]/g;
 const keepNewlines = comment => comment.replace(/[^\n]/g, '');
 const stripBlocks = regex => text => text.replace(regex, keepNewlines);
 // KDL block comments nest: count the depth. A comment that is not closed runs to the end.
+// Outside a block, a "//" comment runs to the end of the line and is removed, and a
+// quoted string is copied as it is: a "/*" in them does not open a block.
 function stripKdlBlocks(text) {
     let out = '';
     let depth = 0;
     for (let i = 0; i < text.length; i++) {
         const pair = text.slice(i, i + 2);
-        if (pair === '/*') {
+        if (depth === 0 && pair === '//') {
+            const end = text.indexOf('\n', i);
+            if (end < 0) break;
+            i = end - 1;
+        } else if (depth === 0 && text[i] === '"') {
+            const start = i;
+            for (i++; i < text.length && text[i] !== '"'; i++) {
+                if (text[i] === '\\') i++;
+            }
+            out += text.slice(start, i + 1);
+        } else if (pair === '/*') {
             depth++;
             i++;
         } else if (depth > 0 && pair === '*/') {
@@ -62,8 +74,10 @@ function stripKdlBlocks(text) {
 }
 const noStrip = text => text;
 
-// The comment line that install.sh --add-start-line writes above the line, in the
-// comment syntax of each config format.
+// The marker comment, in the comment syntax of each config format. install.sh
+// --add-start-line writes only the "#" form, above the line in a line-based config.
+// For Lua and KDL, install.sh uses the marker only to find the format: it prints the
+// line and does not edit the file.
 const ADDED = 'added by wayland-air-raid-map';
 const MARKER = {hash: `# ${ADDED}`, lua: `-- ${ADDED}`, kdl: `// ${ADDED}`};
 

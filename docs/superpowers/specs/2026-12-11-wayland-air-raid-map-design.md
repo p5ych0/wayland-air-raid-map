@@ -376,10 +376,15 @@ session.
 5. With `--add-start-line`, the script appends the line to a line-based
    config file only: the Sway config and `hyprland.conf`. It writes a backup
    first and tells the user the backup path. Each addition has its own marker
-   comment, and uninstall removes the line only if the script added it. The
-   script does not edit `hyprland.lua` or the niri `config.kdl`: it prints the
-   marker and the line, and the user adds them at the top level.
+   comment, and uninstall removes the line only if the script added it. If the
+   last line of the file ends with `\`, the script does not append: it prints
+   the line, and the user adds it on its own line. The script does not edit
+   `hyprland.lua` or the niri `config.kdl`: it prints the line, and the user
+   adds it at the top level. The uninstall does not remove a line that the user
+   adds by hand.
 6. The script starts the timer now, so the user does not need to log out.
+   The script does steps 1 to 5 after the timer starts, so a failed install
+   does not leave a start line that points at a deleted program.
 
 ### 5.9 Install and uninstall
 

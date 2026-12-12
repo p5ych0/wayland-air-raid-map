@@ -170,6 +170,11 @@ check 'unknown option: nothing on stdout' '' "$out"
 run_install --help
 check 'help: status 0' 0 "$code"
 check_true 'help: usage on stdout' grep -q -- '--add-start-line' "$c/out"
+help_text=$(tr -s ' \n' '  ' < "$c/out")
+check_true 'help: the option edits only the Sway config and hyprland.conf' \
+    grep -qF 'It edits only the Sway config and hyprland.conf' <<< "$help_text"
+check_true 'help: the option prints the line for hyprland.lua and config.kdl' \
+    grep -qF 'For hyprland.lua and the niri config.kdl, it prints the line' <<< "$help_text"
 run_install --uninstall --add-start-line
 check 'two modes: status 2' 2 "$code"
 check_true 'options change nothing' test ! -e "$c/home/.local"
@@ -335,6 +340,7 @@ check 'a failed update keeps the old units' '' "$(diff -r "$c/units-before" "$un
 check_true 'a failed update leaves no new or old program' test ! -e "$app.new" -a ! -e "$app.old"
 check 'a failed update leaves no unit copies' '' "$(find "$state" "$units" -name '*old*' -o -name '*.new' 2>&1)"
 check_true 'a failed update starts the timer again' grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
+check_true 'a failed update: message' grep -qxF 'The install failed. The previous install is back.' "$c/err"
 
 # The old program cannot be deleted after the new one is complete: keep the new one.
 if [ "$(id -u)" -ne 0 ]; then
@@ -364,6 +370,7 @@ check_true 'a failed timer start restores the old program' test -e "$app/marker"
 check 'a failed timer start restores the old units' '' "$(diff -r "$c/units-before" "$units" 2>&1)"
 check_true 'a failed timer start leaves no old program' test ! -e "$app.old"
 check 'a failed timer start leaves no unit copies' '' "$(find "$state" "$units" -name '*old*' -o -name '*.new' 2>&1)"
+check_true 'a failed timer start: message' grep -qxF 'The install failed. The previous install is back.' "$c/err"
 
 new_case failed-first-install
 : > "$c/reload.fail"
@@ -371,6 +378,22 @@ run_install
 check_true 'a failed first install: status not 0' test "$code" -ne 0
 check 'a failed first install leaves no unit' '' "$(find "$units" -name 'wayland-air-raid-map*' 2>&1)"
 check_true 'a failed first install leaves no program' test ! -e "$app"
+check_true 'a failed first install: message' grep -qxF 'The install failed. Nothing is installed.' "$c/err"
+
+# The timer does not start on a first install with --add-start-line: the config does
+# not get a line that points at the deleted program.
+new_case failed-first-install-start-line
+mkdir -p "$(dirname "$config")"
+printf 'set $mod Mod4\n' > "$config"
+cp "$config" "$c/original"
+: > "$c/start.fail"
+run_install --add-start-line
+check_true 'a failed first install with a start line: status not 0' test "$code" -ne 0
+check 'a failed first install keeps the config' "$(cat "$c/original")" "$(cat "$config")"
+check_true 'a failed first install: no start-line record' test ! -e "$state/start-line"
+check_true 'a failed first install: no config backup' test ! -e "$config.wayland-air-raid-map.bak"
+check_true 'a failed first install with a start line leaves no program' test ! -e "$app"
+check_true 'a failed first install with a start line: message' grep -qxF 'The install failed. Nothing is installed.' "$c/err"
 
 new_case at-in-path
 extra_env=(XDG_DATA_HOME="$c/d@AB@")
@@ -404,8 +427,26 @@ check_true 'add-start-line: no second backup' test ! -e "$config.wayland-air-rai
 check_true 'add-start-line: present line is reported' grep -q 'already in ~/.config/sway/config' "$c/out"
 check 'add-start-line: the record does not grow' 3 "$(wc -l < "$state/start-line")"
 
+# The last line continues on the next line: an appended line would join it.
+for end in newline none; do
+    new_case "continued-line-$end"
+    mkdir -p "$(dirname "$config")"
+    printf 'set $mod Mod4\nbindsym $mod+Return exec foot %s' "\\" > "$config"
+    [ "$end" = newline ] && echo >> "$config"
+    cp "$config" "$c/original"
+    line=$(cat "$c/startline.line")
+    run_install --add-start-line
+    check "continued line ($end): status" 0 "$code"
+    check "continued line ($end): the config is not changed" "$(cat "$c/original")" "$(cat "$config")"
+    check "continued line ($end): the line is printed" "The last line of ~/.config/sway/config ends with \\, so the script did not add the start line. Add it on its own line in ~/.config/sway/config:
+    $line" "$(grep -A1 '^The last line of' "$c/out")"
+    check_true "continued line ($end): no record" test ! -e "$state/start-line"
+    check_true "continued line ($end): no backup" test ! -e "$config.wayland-air-raid-map.bak"
+    check_true "continued line ($end): the timer starts" grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
+done
+
 # --add-start-line edits only the line-based configs (Sway, hyprland.conf). A Lua or KDL
-# config is never edited: the marker and the line are printed. The Lua config has a
+# config is never edited: only the line is printed. The Lua config has a
 # final return after a "--" in a string, which a comment stripper would miss.
 for format in lua kdl; do
     new_case "no-edit-$format"
@@ -434,9 +475,8 @@ for format in lua kdl; do
     run_install --add-start-line
     check "$format: status" 0 "$code"
     check "a $format config is never edited by --add-start-line" "$(cat "$c/original")" "$(cat "$config")"
-    check "$format: the lines are printed" "Add these lines to $show at the top level (outside any function, block or comment). --add-start-line does not edit $name files.
-    $marker
-    $line" "$(grep -A2 '^Add these lines' "$c/out")"
+    check "$format: only the line is printed" "Add this line to $show at the top level (outside any function, block or comment). --add-start-line does not edit $name files. The uninstall does not remove a line that you add by hand.
+    $line" "$(grep -A1 '^Add this line' "$c/out")"
     check_true "$format: no record" test ! -e "$state/start-line"
     check_true "$format: no backup" test ! -e "$config.wayland-air-raid-map.bak"
     check_true "$format: the timer starts" grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
