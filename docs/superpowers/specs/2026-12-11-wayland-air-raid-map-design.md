@@ -487,6 +487,10 @@ Install (`./install.sh`):
      color, not a picture. awww 0.12.1 writes the color in `awww query --json`
      as `#` and the hex of a little-endian u32 of [r, g, b, a] (`3a6b35` is
      `#ff356b3a`; a new daemon is `#0`), and in the text form as `3A6B35`.
+     The colors are saved only when `awww --version` is 0.12.x. With another
+     version, or a value that does not parse, no color is saved for that
+     output (no guessed byte order); the uninstall then fills the output with
+     black if it shows the map.
    - hyprpaper (when the pair is turned on again): `hyprctl hyprpaper listactive`.
 5. Copy the program to `~/.local/share/wayland-air-raid-map/`. Draw the
    failure banner there. Before the swap, stop the timer, the service and then

@@ -22,7 +22,8 @@ function jsonColor(text) {
 
 // Both forms give {images: Map output -> path, colors: Map output -> "rrggbb"}.
 // JSON form: {"<namespace>": [{name, width, height, scale, displaying: {image: PATH} | {color: "#..."}}]}
-function parseJson(text) {
+// withColors: read the colors (only for a version whose color format is known).
+function parseJson(text, withColors) {
     const data = JSON.parse(text);
     if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new Error('unexpected JSON');
     const images = new Map(), colors = new Map();
@@ -31,7 +32,7 @@ function parseJson(text) {
         for (const item of list) {
             if (typeof item?.name !== 'string') continue;
             const path = item?.displaying?.image;
-            const color = jsonColor(item?.displaying?.color);
+            const color = withColors ? jsonColor(item?.displaying?.color) : null;
             if (typeof path === 'string' && path.startsWith('/')) images.set(item.name, path);
             else if (color !== null) colors.set(item.name, color);
         }
@@ -41,12 +42,12 @@ function parseJson(text) {
 
 // Text form: one line per output, "<namespace>: <name>: WxH, scale: S, currently
 // displaying: image: PATH" or "... color: RRGGBB".
-function parseText(text) {
+function parseText(text, withColors) {
     const images = new Map(), colors = new Map();
     for (const line of text.split('\n')) {
         const m = TEXT_LINE.exec(line);
         if (m && m[2] === 'image' && m[3].startsWith('/')) images.set(m[1], m[3]);
-        else if (m && m[2] === 'color' && /^[0-9a-fA-F]{6}$/.test(m[3])) colors.set(m[1], m[3].toLowerCase());
+        else if (withColors && m && m[2] === 'color' && /^[0-9a-fA-F]{6}$/.test(m[3])) colors.set(m[1], m[3].toLowerCase());
     }
     return {images, colors};
 }
@@ -68,19 +69,30 @@ export function makeAwww(binary = 'awww') {
         fileNames: 'stable',
         labelMode: 'updated',
 
-        // {images, colors}: what each output shows now.
-        async displayed(runner) {
+        // {images, colors}: what each output shows now. colors is empty unless withColors.
+        async displayed(runner, withColors = false) {
             const json = [binary, 'query', '--json'];
             try {
                 const result = await runner.run(json);
-                if (result.status === 0) return parseJson(result.stdout);
+                if (result.status === 0) return parseJson(result.stdout, withColors);
             } catch (e) {
                 // Fall back to the text form below.
             }
             const text = [binary, 'query'];
             const result = await runner.run(text);
             if (result.status !== 0) throw failure(text, result);
-            return parseText(result.stdout);
+            return parseText(result.stdout, withColors);
+        },
+
+        // True if "<binary> --version" is 0.12.x: the color format was checked with
+        // awww 0.12.1 only. Any other answer (or a failure) is false: never guess a byte order.
+        async knownColorFormat(runner) {
+            try {
+                const result = await runner.run([binary, '--version']);
+                return result.status === 0 && new RegExp(`^${binary} 0\\.12\\.\\d+\\b`).test(result.stdout.trim());
+            } catch (e) {
+                return false;
+            }
         },
 
         // The picture of each output that shows a picture (Map output -> path).
@@ -109,9 +121,11 @@ export function makeAwww(binary = 'awww') {
         },
 
         // A new awww-daemon shows a color, not a picture: save the colors too, so that
-        // the uninstall can put them back.
+        // the uninstall can put them back. Only for awww 0.12.x; with another version, an
+        // output with a color is saved as nothing, and the uninstall fills it with black
+        // if it shows the map (clearOwn).
         async save(runner) {
-            const {images, colors} = await backend.displayed(runner);
+            const {images, colors} = await backend.displayed(runner, await backend.knownColorFormat(runner));
             return {outputs: Object.fromEntries(images), colors: Object.fromEntries(colors)};
         },
 

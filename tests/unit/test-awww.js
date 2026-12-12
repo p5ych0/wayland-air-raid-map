@@ -8,6 +8,8 @@ const OK = {status: 0, stdout: '', stderr: ''};
 const dir = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);
 const fixture = name => new TextDecoder().decode(GLib.file_get_contents(GLib.build_filenamev([dir, 'fixtures', name]))[1]);
 const queryOk = stdout => ({status: 0, stdout, stderr: ''});
+// The color format was checked with awww 0.12.1 only: save reads colors only for 0.12.x.
+const V012 = [/^awww --version$/, queryOk('awww 0.12.1\n')];
 const EXPECTED = [['DP-1', '/home/u/w.png'], ['eDP-1', '/home/u/My Pictures/air raid, map.png']];
 
 test('properties', () => {
@@ -54,12 +56,12 @@ test('shown: text query failure throws', async () => assertRejects(
     awww.shown(fakeRunner([[/--json/, {status: 1, stderr: 'x'}], [/^awww query$/, {status: 1, stderr: 'no daemon\n'}]])),
     /^awww query failed \(status 1\): no daemon$/));
 test('save returns the pictures and the colors', async () => {
-    const r = fakeRunner([[/^awww query --json/, queryOk(fixture('awww-query.json'))]]);
+    const r = fakeRunner([V012, [/^awww query --json/, queryOk(fixture('awww-query.json'))]]);
     assertDeepEqual(await awww.save(r), {outputs: {'DP-1': '/home/u/w.png', 'eDP-1': '/home/u/My Pictures/air raid, map.png'},
         colors: {'HDMI-A-1': '000000'}});
 });
 test('save from the text form keeps the colors', async () => {
-    const r = fakeRunner([[/^awww query --json/, {status: 2, stderr: 'unexpected argument'}], [/^awww query$/, queryOk(fixture('awww-query.txt'))]]);
+    const r = fakeRunner([V012, [/^awww query --json/, {status: 2, stderr: 'unexpected argument'}], [/^awww query$/, queryOk(fixture('awww-query.txt'))]]);
     assertDeepEqual((await awww.save(r)).colors, {'HDMI-A-1': '000000'});
 });
 // awww 0.12.1 writes the color in JSON as "#" and the hex of a little-endian u32 of
@@ -68,13 +70,41 @@ test('save from the text form keeps the colors', async () => {
 test('save reads the JSON color of awww 0.12.1', async () => {
     const json = c => JSON.stringify({'': [{name: 'A', width: 1, height: 1, scale: 1, displaying: {color: c}}]});
     for (const [text, color] of [['#ff356b3a', '3a6b35'], ['#ffaa00ff', 'ff00aa'], ['#0', '000000']]) {
-        const r = fakeRunner([[/^awww query --json/, queryOk(json(text))]]);
+        const r = fakeRunner([V012, [/^awww query --json/, queryOk(json(text))]]);
         assertDeepEqual(await awww.save(r), {outputs: {}, colors: {A: color}}, text);
     }
 });
 test('a fresh daemon: the text form color of awww 0.12.1', async () => {
-    const r = fakeRunner([[/--json/, {status: 2}], [/^awww query$/, queryOk(': HEADLESS-1: 1920x1080, scale: 1, currently displaying: color: 3A6B35\n')]]);
+    const r = fakeRunner([V012, [/--json/, {status: 2}], [/^awww query$/, queryOk(': HEADLESS-1: 1920x1080, scale: 1, currently displaying: color: 3A6B35\n')]]);
     assertDeepEqual(await awww.save(r), {outputs: {}, colors: {'HEADLESS-1': '3a6b35'}});
+});
+// Another awww version can write the color in another form. Never guess a byte order:
+// save no color. The uninstall then fills an output that shows the map with black.
+test('save keeps no color for an awww version other than 0.12.x', async () => {
+    for (const version of [{stdout: 'awww 0.13.0\n'}, {stdout: 'awww 0.11.2\n'}, {stdout: 'swww 0.12.1\n'},
+        {stdout: 'something\n'}, {status: 1, stdout: ''}]) {
+        const r = fakeRunner([[/--version$/, version], [/^awww query --json/, queryOk(fixture('awww-query.json'))]]);
+        assertDeepEqual(await awww.save(r), {outputs: {'DP-1': '/home/u/w.png', 'eDP-1': '/home/u/My Pictures/air raid, map.png'},
+            colors: {}}, JSON.stringify(version));
+    }
+});
+test('save keeps no color from the text form for another version', async () => {
+    const r = fakeRunner([[/--version$/, queryOk('awww 0.13.0\n')], [/^awww query --json/, {status: 2}],
+        [/^awww query$/, queryOk(fixture('awww-query.txt'))]]);
+    assertDeepEqual((await awww.save(r)).colors, {});
+});
+test('save keeps no color when awww --version cannot run', async () => {
+    const r = fakeRunner([[/^awww query --json/, queryOk(fixture('awww-query.json'))]]);
+    assertDeepEqual((await awww.save(r)).colors, {});
+});
+test('swww 0.12.x: the colors of the swww binary', async () => {
+    const r = fakeRunner([[/^swww --version$/, queryOk('swww 0.12.0\n')], [/^swww query --json/, queryOk(fixture('awww-query.json'))]]);
+    assertDeepEqual((await makeAwww('swww').save(r)).colors, {'HDMI-A-1': '000000'});
+});
+test('save keeps no color for a value that does not parse', async () => {
+    const json = JSON.stringify({'': [{name: 'A', displaying: {color: 'red'}}, {name: 'B', displaying: {color: '#123456789'}}]});
+    const r = fakeRunner([V012, [/^awww query --json/, queryOk(json)]]);
+    assertDeepEqual(await awww.save(r), {outputs: {}, colors: {}});
 });
 test('restore shows the saved colors with awww clear', async () => {
     const r = fakeRunner([[/^awww clear/, OK]]);
