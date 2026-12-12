@@ -137,7 +137,7 @@ function canonical(path) {
 // warnings (once, also after two sweeps), not an error.
 function sweepRuntimeDir(dir, onScreen, keep, warnings) {
     const keepCanonical = onScreen === null ? null
-        : new Set([...onScreen, ...keep].filter(path => path !== '').map(canonical));
+        : new Set([...onScreen, ...keep].map(canonical).filter(path => path !== ''));
     const canonicalDir = canonical(dir);
     let names;
     try {
