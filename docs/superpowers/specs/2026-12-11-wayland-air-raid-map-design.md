@@ -365,6 +365,17 @@ The GNOME spec, section 5.7, applies, with these changes:
   manager, then starts the timer. The start line of section 5.8 runs it.
 - On a session without `graphical-session.target`, the run stops the timer
   when the compositor socket is gone (section 5.4, step 0).
+- The service has `ConditionEnvironment=|HYPRLAND_INSTANCE_SIGNATURE`,
+  `ConditionEnvironment=|SWAYSOCK` and `ConditionEnvironment=|NIRI_SOCKET`.
+  Another desktop of the same user (KDE Plasma, GNOME) also starts
+  `graphical-session.target` and the timer, but the manager has no compositor
+  variable. Then systemd skips the run: GJS does not start, the run does not
+  fail, and `OnFailure=` does not start the banner. systemd checks the
+  conditions at each start of the service, so the first run after the start
+  command imports the variables works. The journal gets one line for each
+  skipped run, at the info level ("... skipped, no trigger condition checks
+  were met."). A manual run of `updater/main.js` without a compositor variable
+  still exits 1.
 
 **Failure banner:** the `OnFailure=` unit runs a POSIX shell script. It does
 not start GJS. The script finds the backend again and shows the banner from

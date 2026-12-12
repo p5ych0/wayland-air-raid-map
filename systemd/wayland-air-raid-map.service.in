@@ -4,6 +4,15 @@ Description=Air raid map wallpaper update
 OnFailure=wayland-air-raid-map-failed.service
 # Orders the next run after a running banner job; it does not start that job.
 After=wayland-air-raid-map-failed.service
+# A run needs one compositor variable in the manager environment. Another desktop of
+# the same user (KDE Plasma, GNOME) also starts graphical-session.target and the timer,
+# but sets none of them. Then systemd skips the run: no GJS start, no failure, and no
+# OnFailure=. systemd checks the conditions at each start, so the first run after the
+# start command imports the variables works. A manual run without a compositor still
+# exits 1 (updater/main.js).
+ConditionEnvironment=|HYPRLAND_INSTANCE_SIGNATURE
+ConditionEnvironment=|SWAYSOCK
+ConditionEnvironment=|NIRI_SOCKET
 
 [Service]
 Type=oneshot
