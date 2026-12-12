@@ -127,7 +127,12 @@ vm_stop() {
     local pid
     [ -n "$VM_PIDFILE" ] && [ -f "$VM_PIDFILE" ] || return 0
     pid=$(cat "$VM_PIDFILE")
-    [ -n "$VM_PORT" ] && vm_ssh sudo systemctl poweroff > /dev/null 2>&1
+    # The VM can close the connection before ssh gets the status, so ssh fails (255).
+    # run.sh has set -e: without "|| true", a failed ssh ends the EXIT trap here, the
+    # run disk stays, and the run fails after all checks passed.
+    if [ -n "$VM_PORT" ]; then
+        vm_ssh sudo systemctl poweroff > /dev/null 2>&1 || true
+    fi
     vm_gone "$pid" 60 || { kill -TERM "$pid" 2> /dev/null; vm_gone "$pid" 10; } ||
         { kill -KILL "$pid" 2> /dev/null; vm_gone "$pid" 10; } || {
         vm_log "QEMU (pid $pid) still runs after SIGKILL"
