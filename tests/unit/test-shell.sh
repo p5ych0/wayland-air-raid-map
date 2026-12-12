@@ -149,7 +149,7 @@ systemctl [--user] [start] [wayland-air-raid-map.timer]" "$(calls)"
 check "start script exits 0" 0 "$(cat "$tmp/code")"
 run_start
 check "start script with no variables only starts the timer" \
-    "systemctl [--user] [unset-environment] [WAYLAND_DISPLAY] [XDG_CURRENT_DESKTOP] [HYPRLAND_INSTANCE_SIGNATURE] [SWAYSOCK] [NIRI_SOCKET]
+    "systemctl [--user] [unset-environment] [HYPRLAND_INSTANCE_SIGNATURE] [SWAYSOCK] [NIRI_SOCKET]
 systemctl [--user] [start] [wayland-air-raid-map.timer]" "$(calls)"
 FAKE_SYSTEMCTL_FAIL=1 run_start WAYLAND_DISPLAY=wayland-1 FAKE_SYSTEMCTL_FAIL=1
 check "start script exits 0 when systemctl fails" 0 "$(cat "$tmp/code")"

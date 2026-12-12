@@ -264,7 +264,7 @@ systemctl --user is-active --quiet wayland-air-raid-map.timer
 systemctl --user daemon-reload
 systemctl --user enable wayland-air-raid-map.timer
 systemctl --user import-environment SWAYSOCK
-systemctl --user unset-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET
+systemctl --user unset-environment HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET
 systemctl --user start wayland-air-raid-map.timer' "$(grep '^systemctl' "$c/log")"
 check 'install: start line message' "Add this line to ~/.config/sway/config. It starts the map at each login (the timer runs now):
     exec $c/home/.local/share/wayland-air-raid-map/start" "$(grep -A1 '^Add this line' "$c/out")"
@@ -290,8 +290,13 @@ check 'session variables: imported, the others removed, before the timer starts'
 systemctl --user unset-environment HYPRLAND_INSTANCE_SIGNATURE
 systemctl --user start wayland-air-raid-map.timer' "$(grep -A2 '^systemctl --user import-environment' "$c/log")"
 check 'session variables: the same list as the start command' \
-    "$(sed -n 's/^for name in \(.*\); do$/\1/p' "$root/start.sh.in")" \
+    "$(sed -n 's/^for name in \(.*\); do$/\1/p' "$root/start.sh.in" | sed -n 1p)" \
     "$(sed -n 's/^SESSION_VARIABLES=(\(.*\))$/\1/p' "$root/install.sh")"
+check 'socket variables: the same list as the start command' \
+    "$(sed -n 's/^for name in \(.*\); do$/\1/p' "$root/start.sh.in" | sed -n 2p)" \
+    "$(sed -n 's/^SOCKET_VARIABLES=(\(.*\))$/\1/p' "$root/install.sh")"
+check 'socket variables: only the compositor sockets' 'HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK NIRI_SOCKET' \
+    "$(sed -n 's/^SOCKET_VARIABLES=(\(.*\))$/\1/p' "$root/install.sh")"
 
 new_case second-install
 run_install

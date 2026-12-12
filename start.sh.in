@@ -1,10 +1,12 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # The start command (spec 5.7). The compositor start line runs it. It copies the
-# session variables that are set into the systemd user manager and removes the ones
-# that are not set (a SWAYSOCK of an earlier Sway session must not stay), then
-# starts the timer. It always exits 0, so a failure here never stops the compositor start.
-# install.sh imports the same variables (SESSION_VARIABLES); keep the two lists the same.
+# session variables that are set into the systemd user manager. It removes only the
+# compositor socket variables that are not set (a SWAYSOCK of an earlier Sway session
+# must not stay); a session tool can set WAYLAND_DISPLAY and XDG_CURRENT_DESKTOP for
+# the portals, so those stay. Then it starts the timer. It always exits 0, so a
+# failure here never stops the compositor start.
+# install.sh uses the same lists (SESSION_VARIABLES, SOCKET_VARIABLES); keep them the same.
 # install.sh installs this file as "start".
 
 log() {
@@ -16,11 +18,14 @@ log() {
 }
 
 names=
-unset_names=
 for name in WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK NIRI_SOCKET; do
     if eval "[ -n \"\${$name+x}\" ]"; then
         names="$names $name"
-    else
+    fi
+done
+unset_names=
+for name in HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK NIRI_SOCKET; do
+    if eval "[ -z \"\${$name+x}\" ]"; then
         unset_names="$unset_names $name"
     fi
 done

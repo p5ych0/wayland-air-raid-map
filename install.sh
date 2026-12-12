@@ -564,22 +564,25 @@ install_units() {
 }
 
 # The session variables that the start command (start.sh.in) gives to the systemd user
-# manager. Keep the two lists the same.
+# manager, and the compositor sockets that it removes when they are not set. Keep the
+# lists the same as in start.sh.in.
 SESSION_VARIABLES=(WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK NIRI_SOCKET)
+SOCKET_VARIABLES=(HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK NIRI_SOCKET)
 
 # Step 9: the timer starts now (spec 5.8, step 6), so its runs need the session
 # variables in the user manager now. Without a graphical-session.target that imports
 # them, only the start line gives them, and only at the next login. So do what the
-# start command does: import the variables that are set, and remove the ones that are
-# not set, so that a variable of another compositor session does not stay.
+# start command does: import the variables that are set, and remove the compositor
+# sockets that are not set, so that a socket of another compositor session does not
+# stay. WAYLAND_DISPLAY and XDG_CURRENT_DESKTOP are never removed: a session tool can
+# set them for the portals.
 import_session() {
     local name names=() unset_names=()
     for name in "${SESSION_VARIABLES[@]}"; do
-        if [ -n "${!name+x}" ]; then
-            names+=("$name")
-        else
-            unset_names+=("$name")
-        fi
+        [ -z "${!name+x}" ] || names+=("$name")
+    done
+    for name in "${SOCKET_VARIABLES[@]}"; do
+        [ -n "${!name+x}" ] || unset_names+=("$name")
     done
     if [ ${#names[@]} -gt 0 ]; then
         systemctl --user import-environment "${names[@]}" ||
@@ -587,7 +590,7 @@ import_session() {
     fi
     if [ ${#unset_names[@]} -gt 0 ]; then
         systemctl --user unset-environment "${unset_names[@]}" ||
-            warn "cannot remove old session variables from the systemd user manager"
+            warn "cannot remove old compositor sockets from the systemd user manager"
     fi
 }
 
