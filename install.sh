@@ -17,9 +17,9 @@ CACHE_HOME=${XDG_CACHE_HOME:-$HOME/.cache}
 CACHEDIR=$CACHE_HOME/$APP
 SAVED=$STATEDIR/saved-wallpaper.json
 # Where the uninstall keeps the saved wallpaper if it cannot put it back: outside
-# STATEDIR, which it deletes. KEPT_BASE.json, or KEPT_BASE.<n>.json if that exists.
-# The next install takes it back.
-KEPT_BASE=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-saved-wallpaper
+# STATEDIR, which it deletes. There is one such file: a later failed restore replaces
+# it with the newer wallpaper. The install does not read it.
+KEPT=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-saved-wallpaper.json
 # The record of the start lines that --add-start-line added: pairs of lines, the
 # config file and then the line.
 START_RECORD=$STATEDIR/start-line
@@ -223,8 +223,9 @@ own_folders() {
     [[ $unit_cache != /* ]] || printf '%s\n' "$unit_cache/$APP"
 }
 
-# shows_own_picture <saved.json>: exit 0 if a saved output shows a file in a folder of
-# the program, 1 if not, 2 if the file is not a saved wallpaper.
+# shows_own_picture <saved.json>: exit 10 if a saved output shows a file in a folder
+# of the program, 11 if not. Any other status is an error (for example gjs failed or
+# the file is not a saved wallpaper).
 shows_own_picture() {
     local folders=()
     mapfile -t folders < <(own_folders)
@@ -245,60 +246,32 @@ shows_own_picture() {
                 return file.equal(dir) || file.has_prefix(dir);
             });
         });
-        imports.system.exit(ours ? 0 : 1);' "$1" "${folders[@]}"
-}
-
-# A kept file of an earlier uninstall, or nothing.
-first_kept() {
-    local path
-    for path in "$KEPT_BASE.json" "$KEPT_BASE".[0-9]*.json; do
-        if [ -f "$path" ]; then
-            printf '%s\n' "$path"
-            return 0
-        fi
-    done
-    return 1
-}
-
-# A path for a new kept file that does not exist yet.
-new_kept_path() {
-    local path=$KEPT_BASE.json n=1
-    while [ -e "$path" ] || [ -L "$path" ]; do
-        path=$KEPT_BASE.$n.json
-        n=$((n + 1))
-    done
-    printf '%s\n' "$path"
+        imports.system.exit(ours ? 10 : 11);' "$1" "${folders[@]}"
 }
 
 # Step 5: save the current wallpaper. A saved file is never replaced: after a second
 # install, the uninstall must still put back the wallpaper from before the first install.
-# A file that an earlier uninstall kept is the wallpaper from before that install: use it.
-# A picture of the program is not the wallpaper of the user: save nothing then.
+# A picture of the program is not the wallpaper of the user, so save nothing then. If
+# the check fails, save nothing too: a saved picture of the program is worse than none.
 save_wallpaper() {
-    local temporary=$SAVED.tmp kept status=0
+    local temporary=$SAVED.tmp status=0
     [ -e "$SAVED" ] && return 0
     mkdir -p "$STATEDIR"
-    if kept=$(first_kept); then
-        mv -- "$kept" "$SAVED" || die "cannot move $kept to $SAVED"
-        echo "Using the saved wallpaper that an earlier uninstall kept in $(show_path "$kept")."
-        return 0
-    fi
     cli save > "$temporary" || {
         rm -f "$temporary"
         die "cannot save the current wallpaper"
     }
-    shows_own_picture "$temporary" || status=$?
+    shows_own_picture "$temporary" 2> /dev/null || status=$?
     case $status in
-        0)
+        11)
+            mv "$temporary" "$SAVED" ;;
+        10)
             rm -f "$temporary"
-            warn "the wallpaper now is a picture of $APP: no wallpaper is saved, and the uninstall cannot put one back"
-            return 0 ;;
-        1) ;;
+            warn "the wallpaper now is a picture of $APP: no wallpaper is saved, and the uninstall cannot put one back" ;;
         *)
             rm -f "$temporary"
-            die "cannot read the saved wallpaper from install-cli.js save" ;;
+            warn "cannot check the result of install-cli.js save (status $status): no wallpaper is saved, and the uninstall cannot put one back" ;;
     esac
-    mv "$temporary" "$SAVED"
 }
 
 # backup_path <file>: <file>.wayland-air-raid-map.bak, or .bak.<n> if that exists.
@@ -736,10 +709,10 @@ remove_start_lines() {
     fi
 }
 
-# Puts back the saved wallpaper. If that fails, the saved file moves to a new kept
-# file outside STATEDIR. Fails (status 1) if SAVED must stay where it is.
+# Puts back the saved wallpaper. If that fails, the saved file moves to KEPT, outside
+# STATEDIR, and its path is printed. Fails (status 1) if SAVED must stay where it is.
 restore_wallpaper() {
-    local reason kept
+    local reason
     if [ ! -f "$SAVED" ]; then
         echo "Nothing to restore: no saved wallpaper."
         return 0
@@ -757,12 +730,11 @@ restore_wallpaper() {
     fi
     echo "Could not restore the wallpaper: $reason"
     echo "If your config sets a wallpaper, your next login shows it."
-    kept=$(new_kept_path)
-    if mv -- "$SAVED" "$kept"; then
-        echo "The saved wallpaper is in $(show_path "$kept")."
+    if mv -f -- "$SAVED" "$KEPT"; then
+        echo "The saved wallpaper is in $(show_path "$KEPT")."
         return 0
     fi
-    warn "cannot move the saved wallpaper to $kept"
+    warn "cannot move the saved wallpaper to $KEPT"
     echo "The saved wallpaper is in $(show_path "$SAVED")."
     return 1
 }

@@ -575,29 +575,37 @@ check 'uninstall: restore fails keeps the saved wallpaper' "$(cat "$c/save.json"
 check_true 'uninstall: restore fails prints the kept path' grep -qxF 'The saved wallpaper is in ~/.local/state/wayland-air-raid-map-saved-wallpaper.json.' "$c/out"
 check 'uninstall: restore fails: no extra error line' '' "$(grep 'awww img failed' "$c/err")"
 
-# A second failed uninstall does not overwrite the first kept file.
-new_case kept-not-overwritten
+# There is one kept file. A later failed restore replaces it with the newer wallpaper.
+new_case kept-replaced
 run_install
 echo 'x' > "$c/home/.local/state/wayland-air-raid-map-saved-wallpaper.json"
 : > "$c/restore.fail"
 run_install --uninstall
-check 'kept file: an existing one is not overwritten' 'x' "$(cat "$c/home/.local/state/wayland-air-raid-map-saved-wallpaper.json")"
-check 'kept file: the new one gets a number' "$(cat "$c/save.json")" \
-    "$(cat "$c/home/.local/state/wayland-air-raid-map-saved-wallpaper.1.json" 2>&1)"
-check_true 'kept file: the numbered path is printed' \
-    grep -qxF 'The saved wallpaper is in ~/.local/state/wayland-air-raid-map-saved-wallpaper.1.json.' "$c/out"
+check 'kept file: a later failed restore replaces it' "$(cat "$c/save.json")" \
+    "$(cat "$c/home/.local/state/wayland-air-raid-map-saved-wallpaper.json")"
+check_true 'kept file: its path is printed' \
+    grep -qxF 'The saved wallpaper is in ~/.local/state/wayland-air-raid-map-saved-wallpaper.json.' "$c/out"
+check 'kept file: no numbered file' '' "$(find "$c/home/.local/state" -name '*saved-wallpaper.[0-9]*')"
 
-# The next install takes the kept file back, and does not save the map that shows now.
-new_case kept-adopted
+# The next install does a fresh save; it does not use the kept file.
+new_case kept-not-used
 run_install
 : > "$c/restore.fail"
 run_install --uninstall
 rm "$c/restore.fail"
 echo '{"backend":"awww","outputs":{"eDP-1":"/p/later.png"}}' > "$c/save.json"
 run_install
-check 'kept file: the next install uses it' '{"backend":"awww","outputs":{"eDP-1":"/p/first.png"}}' \
+check 'kept file: the next install saves the wallpaper now' '{"backend":"awww","outputs":{"eDP-1":"/p/later.png"}}' \
     "$(cat "$state/saved-wallpaper.json")"
-check_true 'kept file: it is gone after the install' test ! -e "$c/home/.local/state/wayland-air-raid-map-saved-wallpaper.json"
+check_true 'kept file: no "earlier uninstall" message' test -z "$(grep -i 'earlier uninstall' "$c/out")"
+
+# The own-picture check fails: nothing is saved.
+new_case save-unreadable
+echo 'not json' > "$c/save.json"
+run_install
+check 'an unreadable save result: status' 0 "$code"
+check_true 'an unreadable save result: nothing is saved' test ! -e "$state/saved-wallpaper.json"
+check_true 'an unreadable save result: warning' grep -q 'warning: .*no wallpaper is saved' "$c/err"
 
 # The wallpaper now is a picture of the program: nothing is saved.
 for folder in run cache banner; do
