@@ -169,9 +169,13 @@ has() {
     if printf '%s\n' "$2" | grep -qxF -- "$3"; then ok "$1: $3"; else nok "$1: $3"; fi
 }
 for line in Type=oneshot MemoryMax=300M MemorySwapMax=0 TimeoutStartSec=25s SuccessExitStatus=SIGTERM \
-    OnFailure=wayland-air-raid-map-failed.service 'ExecStart=/usr/bin/gjs -m /app/updater/main.js'; do
+    OnFailure=wayland-air-raid-map-failed.service After=wayland-air-raid-map-failed.service \
+    'ExecStart=/usr/bin/gjs -m /app/updater/main.js'; do
     has "units have the limits (service)" "$svc" "$line"
 done
+# The order only: the service does not pull in the failure unit.
+check "the service does not want or require the failure unit" 0 \
+    "$(printf '%s\n' "$svc" | grep -cE '^(Wants|Requires|Requisite|BindsTo)=.*wayland-air-raid-map-failed\.service')"
 for line in OnActiveSec=1s OnUnitActiveSec=30s AccuracySec=1s PartOf=graphical-session.target \
     After=graphical-session.target WantedBy=graphical-session.target; do
     has "units have the limits (timer)" "$timer" "$line"

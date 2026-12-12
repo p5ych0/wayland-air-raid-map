@@ -2,6 +2,8 @@
 [Unit]
 Description=Air raid map wallpaper update
 OnFailure=wayland-air-raid-map-failed.service
+# Orders the next run after a running banner job; it does not start that job.
+After=wayland-air-raid-map-failed.service
 
 [Service]
 Type=oneshot
