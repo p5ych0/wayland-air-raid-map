@@ -38,7 +38,6 @@ function readState(path) {
             ? state.monitors : null,
         renderKey: typeof state.renderKey === 'string' ? state.renderKey : '',
         pictures: isObject(state.pictures) ? state.pictures : {},
-        wanted: isObject(state.wanted) ? Object.values(state.wanted).filter(p => typeof p === 'string') : [],
     };
 }
 
@@ -126,12 +125,14 @@ function canonical(path) {
 }
 
 // Deletes every picture*.png, *.tmp and .goutputstream-* in dir that is not a file in
-// keep. A leftover comes from a run that failed or was killed. The .goutputstream-*
-// files are the temporary files of the state write (GIO replace_contents). Only dir
-// is touched. A file that cannot be deleted is one warning in warnings (once, also
-// after two sweeps), not an error.
-function sweepRuntimeDir(dir, keep, warnings) {
-    const keepCanonical = new Set([...keep].filter(path => path !== '').map(canonical));
+// onScreen or keep. A leftover comes from a run that failed or was killed. The
+// .goutputstream-* files are the temporary files of the state write (GIO
+// replace_contents). onScreen null: the files on screen are not known, so every
+// picture stays. Only dir is touched. A file that cannot be deleted is one warning in
+// warnings (once, also after two sweeps), not an error.
+function sweepRuntimeDir(dir, onScreen, keep, warnings) {
+    const keepCanonical = onScreen === null ? null
+        : new Set([...onScreen, ...keep].filter(path => path !== '').map(canonical));
     const canonicalDir = canonical(dir);
     let names;
     try {
@@ -143,9 +144,10 @@ function sweepRuntimeDir(dir, keep, warnings) {
         for (let info = names.next_file(null); info !== null; info = names.next_file(null)) {
             const name = info.get_name();
             const path = GLib.build_filenamev([dir, name]);
-            const ours = (name.startsWith('picture') && name.endsWith('.png')) || name.endsWith('.tmp') ||
-                name.startsWith('.goutputstream-');
-            if (!ours || keepCanonical.has(`${canonicalDir}/${name}`)) continue;
+            const picture = name.startsWith('picture') && name.endsWith('.png');
+            const ours = picture || name.endsWith('.tmp') || name.startsWith('.goutputstream-');
+            const kept = keepCanonical === null ? picture : keepCanonical.has(`${canonicalDir}/${name}`);
+            if (!ours || kept) continue;
             if (GLib.unlink(path) !== 0 && GLib.file_test(path, GLib.FileTest.EXISTS | GLib.FileTest.IS_SYMLINK)) {
                 // Two sweeps of one run can both fail on one file.
                 const warning = `old file: cannot delete ${path}`;
@@ -230,16 +232,14 @@ async function runSteps({session, env, runner, compositor, backend, paths, now, 
     const previous = new Map(groups.map(g => [g.key, previousPicture(dir, backend.fileNames, g, state.pictures)]));
     const drew = key !== state.renderKey || [...previous.values()].includes('');
 
-    // What the wallpaper program shows on the current outputs now. A failed query
-    // counts as "nothing shown": every output gets the picture again.
-    const outputs = monitors.map(m => m.name);
-    let onScreen = new Map();
-    let queried = true;
+    // What the wallpaper program shows now, on every output that it reports: also on an
+    // output that is not in the monitor list (a saved list, or an output that came
+    // during the requests). null: the query failed, so any picture can be on screen,
+    // and every output gets the picture again.
+    let onScreen = null;
     try {
-        const all = await backend.shown(runner);
-        onScreen = new Map(outputs.filter(o => all.has(o)).map(o => [o, all.get(o)]));
+        onScreen = await backend.shown(runner);
     } catch (e) {
-        queried = false;
         warnings.push(`wallpaper program: ${messageOf(e)}; showing the picture on every monitor`);
     }
 
@@ -257,12 +257,11 @@ async function runSteps({session, env, runner, compositor, backend, paths, now, 
 
     // Earlier runs that were killed or failed can have left files: delete them before
     // this run makes new ones, so the folder holds two files for each group or fewer.
-    // The files on screen stay. The saved pictures stay unless this run replaces them
-    // and the query says that no current output shows them. Without a query, the saved
-    // wanted files stay too: after a failed state write or a kill after the show call,
-    // they can differ from the saved pictures.
-    const kept = [...onScreen.values(), ...(drew && queried ? [] : [...previous.values(), ...state.wanted])];
-    sweepRuntimeDir(dir, new Set(kept), warnings);
+    // The files on screen stay. The saved pictures stay unless this run replaces them.
+    // Without a query no picture goes: after a failed state write or a kill after the
+    // show call, an output can show a file that the state file does not name.
+    const shownPaths = onScreen && [...onScreen.values()];
+    sweepRuntimeDir(dir, shownPaths, drew ? [] : previous.values(), warnings);
     let finished = false;
     try {
         if (drew) {
@@ -279,13 +278,14 @@ async function runSteps({session, env, runner, compositor, backend, paths, now, 
         // Otherwise only the outputs that show another file.
         const toShow = new Map();
         for (const [output, path] of wanted) {
-            const current = onScreen.get(output);
+            const current = onScreen?.get(output);
             if (drew || current === undefined || canonical(current) !== canonical(path)) toShow.set(output, path);
         }
         // hyprpaper waits up to 2 s for the picture, but not past the deadline.
         if (toShow.size > 0) await backend.show(runner, toShow, {limitMs: Math.min(SHOW_WAIT_MS, runner.remaining())});
         // Every current output now shows its wanted picture (the same file for the outputs
-        // that got no show call).
+        // that got no show call). The other outputs still show what the query reported.
+        const stillShown = [...(onScreen ?? [])].filter(([output]) => !toShow.has(output)).map(([, path]) => path);
         // The picture is good even if the state cannot be saved; the next run then draws again.
         try {
             writeJsonAtomic(paths.statePath, {
@@ -295,14 +295,14 @@ async function runSteps({session, env, runner, compositor, backend, paths, now, 
         } catch (e) {
             warnings.push(`state file: ${messageOf(e)}`);
         }
-        // No current output shows an old picture now: delete it.
-        sweepRuntimeDir(dir, new Set(wanted.values()), warnings);
+        // No output shows an old picture now: delete it.
+        sweepRuntimeDir(dir, stillShown, wanted.values(), warnings);
         finished = true;
         return {sessionEnded: false, drew, shown: wanted, warnings};
     } finally {
         // After a run error, keep every file that an output can show: the saved
         // pictures, the files on screen and the new pictures. Delete only leftovers.
         if (!finished)
-            sweepRuntimeDir(dir, new Set([...kept, ...previous.values(), ...wanted.values()]), warnings);
+            sweepRuntimeDir(dir, shownPaths, [...previous.values(), ...wanted.values()], warnings);
     }
 }

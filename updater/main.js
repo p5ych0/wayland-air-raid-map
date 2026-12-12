@@ -75,20 +75,29 @@ async function main() {
         await stopTimer();
         return;
     }
-    const backend = detectBackend(compositor.name, processNames());
-    const base = apiBase();
-    const result = await runOnce({
-        session: createSession({base}),
-        env,
-        runner: realRunner,
-        compositor,
-        backend,
-        paths: appPaths(),
-        now: Date.now(),
-        deadline,
-        base,
-        labelMode: choice(env, 'AIR_RAID_MAP_LABEL_MODE', LABEL_MODES, backend.labelMode),
-    });
+    let result;
+    try {
+        const backend = detectBackend(compositor.name, processNames());
+        const base = apiBase();
+        result = await runOnce({
+            session: createSession({base}),
+            env,
+            runner: realRunner,
+            compositor,
+            backend,
+            paths: appPaths(),
+            now: Date.now(),
+            deadline,
+            base,
+            labelMode: choice(env, 'AIR_RAID_MAP_LABEL_MODE', LABEL_MODES, backend.labelMode),
+        });
+    } catch (e) {
+        // As in runOnce: at logout the compositor and the wallpaper program stop, also
+        // before the run starts (the wallpaper program check). An error while the socket
+        // is gone is a warning, and the failure banner must not start.
+        if (!sessionEnded(compositor, env)) throw e;
+        result = {sessionEnded: true, warnings: [`${messageOf(e)} (the session ended)`]};
+    }
     for (const warning of result.warnings) warn(warning);
     // The session ended during the run: the run error is a warning above.
     if (result.sessionEnded) await stopTimer();

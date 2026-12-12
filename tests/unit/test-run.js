@@ -338,7 +338,9 @@ test('removed monitor gets no show call', () => withRun(async ({ctx, paths, back
     ctx.monitors = [FHD, {name: 'B', width: 2560, height: 1440, scale: 1}];
     const first = await once();
     const b = first.shown.get('B');
+    // B is unplugged: the compositor and the wallpaper program no longer report it.
     ctx.monitors = [FHD];
+    backend.map.delete('B');
     // Same data: the render key covers all monitors, so a new monitor list draws.
     const second = await once({now: now + 20000});
     assertEqual(second.drew, true);
@@ -348,6 +350,30 @@ test('removed monitor gets no show call', () => withRun(async ({ctx, paths, back
     assertTrue(!exists(b), 'the file of the removed monitor is still there');
     assertDeepEqual(readJson(paths.statePath, null).wanted, {A: first.shown.get('A')});
 }));
+
+// The monitor list can omit an output that still shows our picture: a saved list after
+// a failed monitor query, or an output that comes during the requests. No show call of
+// this run replaces that picture, so it must stay.
+test('shown path of an output outside the snapshot survives both sweeps', () =>
+    withRun(async ({ctx, server, paths, backend, once}) => {
+        ctx.monitors = [FHD, {name: 'C', width: 2560, height: 1440, scale: 1}];
+        const first = await once();
+        const c = first.shown.get('C');
+        ctx.monitors = [FHD];
+        server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
+        let filesAtShow = null;
+        const show = backend.show;
+        backend.show = async (runner, map) => {
+            filesAtShow = pictureFiles(paths);
+            await show(runner, map);
+        };
+        const second = await once({now: now + 20000});
+        assertEqual(second.drew, true);
+        assertDeepEqual([...backend.shows[1].keys()], ['A']);
+        assertTrue(filesAtShow.includes(GLib.path_get_basename(c)), 'the start sweep deleted the picture of C');
+        assertTrue(exists(c), 'the end sweep deleted the picture of C');
+        assertDeepEqual(pictureFiles(paths), [GLib.path_get_basename(second.shown.get('A')), GLib.path_get_basename(c)].sort());
+    }, {fileNames: 'unique'}));
 
 test('removed monitor of a shared size keeps the file of the other monitor', () =>
     withRun(async ({ctx, backend, once}) => {
@@ -456,6 +482,35 @@ test('a failed query keeps the files of the saved wanted map in the start sweep'
         assertEqual(second.drew, true);
         assertTrue(filesAtShow.includes(GLib.path_get_basename(shownFile)), 'the file of the saved wanted map was deleted before the show call');
         assertDeepEqual(pictureFiles(paths), [GLib.path_get_basename(second.shown.get('A'))]);
+    }, {fileNames: 'unique'}));
+
+// After a show call and a failed state write, A shows a file that the state file does not
+// name. Without a query, no sweep of the run can know that file, so no picture goes.
+test('failed query deletes no picture', () =>
+    withRun(async ({server, paths, backend, once}) => {
+        await once();
+        const shownFile = `${paths.runtimeDir}/picture-1920x1080@1-${now + 1000}.png`;
+        GLib.file_set_contents(shownFile, 'x');
+        backend.map.set('A', shownFile);
+        const leftovers = ['picture-1920x1080@1.png.tmp', '.goutputstream-ABC'];
+        for (const name of leftovers) GLib.file_set_contents(`${paths.runtimeDir}/${name}`, 'x');
+        const before = pictureFiles(paths).filter(name => name.endsWith('.png'));
+        server.setRoute('/api/v1/alerts', {body: JSON.stringify({oblasts: [], raions: []})});
+        backend.shownError = 'hyprctl hyprpaper listactive failed';
+        backend.showError = 'hyprpaper did not show the new picture in 2 s';
+        let filesAtShow = null;
+        const show = backend.show;
+        backend.show = async (runner, map) => {
+            filesAtShow = runtimeFiles(paths);
+            await show(runner, map);
+        };
+        await assertRejects(once({now: now + 20000}), /did not show/);
+        for (const name of before) {
+            assertTrue(filesAtShow.includes(name), `the start sweep deleted ${name}`);
+            assertTrue(exists(`${paths.runtimeDir}/${name}`), `the failure cleanup deleted ${name}`);
+        }
+        // The leftovers of a killed run still go.
+        for (const name of leftovers) assertTrue(!filesAtShow.includes(name), `${name} is still there`);
     }, {fileNames: 'unique'}));
 
 test('backend show failure is a run error and keeps the state', () =>
@@ -819,6 +874,30 @@ test('main exits 0 and stops the timer when the session ends during the run', ()
     assertTrue(/^wayland-air-raid-map: warning: awww img failed \(status 1\): awww: daemon is gone \(the session ended\)\n$/.test(result.stderr),
         result.stderr);
     assertEqual(calls(dir).at(-1), 'systemctl --user stop --no-block wayland-air-raid-map.timer');
+}));
+
+// The logout comes during the process scan of the wallpaper program check: a module that
+// runs before main.js makes the scan of /proc delete the compositor socket and read an
+// empty folder (no wallpaper program). Static imports, because main.js runs its main
+// loop while it loads: in a dynamic import() its promises do not complete.
+test('session end during backend detection exits 0 and stops the timer', () => withRun(async ({dir}) => {
+    const env = mainEnv(dir, null);
+    GLib.mkdir_with_parents(`${dir}/proc`, 0o700);
+    GLib.file_set_contents(`${dir}/logout.js`, `import GLib from 'gi://GLib';
+const open = GLib.Dir.open;
+GLib.Dir.open = (path, flags) => {
+    if (path !== '/proc') return open(path, flags);
+    GLib.unlink(${JSON.stringify(env.SWAYSOCK)});
+    return open(${JSON.stringify(`${dir}/proc`)}, flags);
+};
+`);
+    GLib.file_set_contents(`${dir}/main-logout.js`, `import './logout.js';\nimport ${JSON.stringify(MAIN)};\n`);
+    const result = await spawn([GJS, '-m', `${dir}/main-logout.js`], env);
+    assertEqual(result.status, 0, result.stderr);
+    assertEqual(result.stdout, 'wayland-air-raid-map: the session ended; stopping the timer\n');
+    assertTrue(/^wayland-air-raid-map: warning: No supported wallpaper program runs\.[^\n]* \(the session ended\)\n$/.test(result.stderr),
+        result.stderr);
+    assertDeepEqual(calls(dir), ['systemctl --user stop --no-block wayland-air-raid-map.timer']);
 }));
 
 test('main exits 1 when the compositor socket variable is missing', () => withRun(async ({dir}) => {
