@@ -249,12 +249,25 @@ check 'install: systemd calls in order' 'systemctl --user show-environment
 systemctl --user is-active --quiet wayland-air-raid-map.timer
 systemctl --user daemon-reload
 systemctl --user enable wayland-air-raid-map.timer
+systemctl --user import-environment SWAYSOCK
 systemctl --user start wayland-air-raid-map.timer' "$(grep '^systemctl' "$c/log")"
 check 'install: start line message' "Add this line to ~/.config/sway/config, then reload Sway:
     exec $c/home/.local/share/wayland-air-raid-map/start" "$(grep -A1 '^Add this line' "$c/out")"
 check_true 'install: the config is not created' test ! -e "$config"
 check_true 'install: no start-line record' test ! -e "$state/start-line"
 check_true 'install: no new or old program left' test ! -e "$app.new" -a ! -e "$app.old"
+
+# The timer starts now, so its runs need the session variables in the user manager now
+# (spec 5.8, step 6). The start command gives them only at the next login.
+new_case install-session-variables
+extra_env=(WAYLAND_DISPLAY=wayland-1 XDG_CURRENT_DESKTOP=sway NIRI_SOCKET=)
+run_install
+check 'session variables: status' 0 "$code"
+check 'session variables: imported before the timer starts' 'systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP SWAYSOCK NIRI_SOCKET
+systemctl --user start wayland-air-raid-map.timer' "$(grep -A1 '^systemctl --user import-environment' "$c/log")"
+check 'session variables: the same list as the start command' \
+    "$(sed -n 's/^for name in \(.*\); do$/\1/p' "$root/start.sh.in")" \
+    "$(sed -n 's/^SESSION_VARIABLES=(\(.*\))$/\1/p' "$root/install.sh")"
 
 new_case second-install
 run_install

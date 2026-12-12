@@ -3,6 +3,7 @@
 # The start command (spec 5.7). The compositor start line runs it. It copies the
 # session variables that are set into the systemd user manager, then starts the
 # timer. It always exits 0, so a failure here never stops the compositor start.
+# install.sh imports the same variables (SESSION_VARIABLES); keep the two lists the same.
 # install.sh installs this file as "start".
 
 log() {

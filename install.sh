@@ -414,6 +414,24 @@ install_units() {
     systemctl --user enable "$TIMER"
 }
 
+# The session variables that the start command (start.sh.in) gives to the systemd user
+# manager. Keep the two lists the same.
+SESSION_VARIABLES=(WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK NIRI_SOCKET)
+
+# Step 9: the timer starts now (spec 5.8, step 6), so its runs need the session
+# variables in the user manager now. Without a graphical-session.target that imports
+# them, only the start line gives them, and only at the next login. So do what the
+# start command does: import the variables that are set.
+import_session() {
+    local name names=()
+    for name in "${SESSION_VARIABLES[@]}"; do
+        [ -z "${!name+x}" ] || names+=("$name")
+    done
+    [ ${#names[@]} -gt 0 ] || return 0
+    systemctl --user import-environment "${names[@]}" ||
+        warn "cannot give the session variables to the systemd user manager: the map starts at the next login"
+}
+
 install_app() {
     local add=$1 detected errors message compositor
     # 1. to 4.: checks. A failure changes nothing.
@@ -443,6 +461,7 @@ install_app() {
     install_program
     install_units
     start_line "$add" "$compositor" || warn "the start line step failed"
+    import_session
     systemctl --user start "$TIMER"
     timer_stopped=0
     installed=1
