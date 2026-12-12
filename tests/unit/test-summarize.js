@@ -91,6 +91,8 @@ const START = 1797000000;
 // skipSample: true for the times in s that have no sample.
 // Options of the updater role: bad: the indexes of runs that fail; journal: the text of
 // journal.txt (null: no file); changeEvery: a new picture every n runs (default 2);
+// drew: true for the indexes of runs that make a new picture (default: from changeEvery;
+// the first run always makes one);
 // peak: the MemoryPeak in bytes of run n; cpuNs: the CPUUsageNSec of run n; skipRun: true
 // for the indexes of runs that are not there; noStart: true for the indexes of runs with an
 // empty start_epoch.
@@ -112,6 +114,7 @@ function soakFiles({updater = {}, control = {}, info = null, alone = null, noCon
         Array.from({length: 10}, (_, i) => [START + i * 60, 1.5, 1.5, 1.5, 20000000]));
     for (const [name, , , role, period, options] of roles) {
         const {pss = () => 0, cpu = 0.002, pid = () => 4242, bad = [], journal = JOURNAL, changeEvery = 2,
+            drew = n => n % changeEvery === 0,
             peak = () => 40 * 1048576, cpuNs = () => 150000000, skipRun = () => false, skipSample = () => false,
             noStart = () => false,
             setEvery = period, badSet = () => false, cpuAt = t => (cpu * t).toFixed(2), pssAt = t => 60000 + pss(t)} = options;
@@ -122,11 +125,12 @@ function soakFiles({updater = {}, control = {}, info = null, alone = null, noCon
                 cpuAt(t), 1.2, 3000000, 0]);
         }
         if (role.startsWith('updater')) {
-            for (let n = 0, t = 15; t <= covered - 15; t += 30, n++) {
+            for (let n = 0, t = 15, inode = 999; t <= covered - 15; t += 30, n++) {
+                if (n === 0 || drew(n)) inode++;
                 if (skipRun(n)) continue;
                 runs.push([noStart(n) ? '' : START + t, 'wayland-air-raid-map.service', `run-${n}`, bad.includes(n) ? 'exit-code' : 'success',
                     bad.includes(n) ? 1 : 0, '0.300', peak(n), 0, cpuNs(n),
-                    `picture-1920x1080@1.png:${1000 + Math.floor(n / changeEvery)}`]);
+                    `picture-1920x1080@1.png:${inode}`]);
             }
             files[`${name}/runs.tsv`] = tsv(RUN_COLUMNS, runs);
             if (journal !== null) files[`${name}/journal.txt`] = journal;
@@ -290,6 +294,125 @@ test('a MemoryPeak that climbs fails check 4', () => {
     const result = soak({updater: {peak: n => Math.round(40 * 1048576 * (1 + n / 5000))}});
     assertEqual(verdictOf(result, 'sway-updater: the MemoryPeak trend is less than 1 %'), 'FAIL');
     assertEqual(result.status, 1, 'exit status');
+});
+
+// The MemoryPeak of the real data has two levels (the investigation of 2026-12-12): a run
+// that draws a picture peaks at about 57 MB, a run with the same render key at about 29 MB.
+// MIX_DREW: 65 % of the first 240 runs draw, 85 % of the last 240 runs. The mean of all
+// runs is 50 MB, so the limit is 0.5 MB per 100 runs.
+const PEAK_TREND = 'sway-updater: the MemoryPeak trend is less than 1 %';
+const MIX_DREW = n => n % 20 < (n < 240 ? 13 : 17);
+const MB = 1048576;
+// The peak of run n: each kind adds its leak in MB per 100 runs.
+const twoLevels = ({drewLeak = 0, idleLeak = 0} = {}) => n => Math.round(MB * (MIX_DREW(n)
+    ? 57 + drewLeak * (n + 1) / 100 : 29 + idleLeak * (n + 1) / 100));
+const trendLine = result => result.lines.find(line => line.startsWith('  peak trend: '));
+const kindLine = result => result.lines.find(line => line.startsWith('INFO: sway-updater: MemoryPeak trend of each kind'));
+// The least-squares slope (per 100 runs) of run 1, 2, ... of the peaks, as text.
+function plainTrend(peaks) {
+    const xs = peaks.map((_, i) => i + 1), ys = peaks.map(p => p / MB);
+    const mx = xs.reduce((a, b) => a + b, 0) / xs.length, my = ys.reduce((a, b) => a + b, 0) / ys.length;
+    let num = 0, den = 0;
+    xs.forEach((x, i) => {
+        num += (x - mx) * (ys[i] - my);
+        den += (x - mx) ** 2;
+    });
+    return (num / den * 100).toFixed(2);
+}
+// The weight of the drawing kind in the common slope: its share of the sum of squares of
+// the run numbers about the mean of each kind.
+function drewWeight(count) {
+    const sumSquares = keep => {
+        const xs = Array.from({length: count}, (_, n) => n).filter(keep).map(n => n + 1);
+        const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+        return xs.reduce((a, x) => a + (x - mx) ** 2, 0);
+    };
+    const drawn = sumSquares(MIX_DREW), idle = sumSquares(n => !MIX_DREW(n));
+    return drawn / (drawn + idle);
+}
+
+test('two flat MemoryPeak levels whose mix changes pass check 4: the trend is fitted within each kind', () => {
+    // 360 picture changes in 4 hours: a control set every 40 s.
+    const result = soak({updater: {drew: MIX_DREW, peak: twoLevels()}, control: {setEvery: 40}});
+    assertEqual(verdictOf(result, PEAK_TREND), 'PASS');
+    assertTrue(trendLine(result).startsWith('  peak trend: 0.00 MB per 100 runs'), result.output);
+    const line = kindLine(result);
+    assertTrue(line !== undefined, result.output);
+    assertTrue(line.includes('drew 360 runs') && line.includes('did not draw 120 runs'), line);
+    assertEqual(result.status, 0, `exit status; output:\n${result.output}`);
+});
+
+test('a MemoryPeak leak of 2 % of the mean per 100 runs in the runs that draw fails check 4', () => {
+    // 1 MB per 100 runs in the drawing kind only: the common slope gives it the weight of the kind.
+    const result = soak({updater: {drew: MIX_DREW, peak: twoLevels({drewLeak: 1})}});
+    assertEqual(verdictOf(result, PEAK_TREND), 'FAIL');
+    assertTrue(trendLine(result).startsWith(`  peak trend: ${drewWeight(480).toFixed(2)} MB per 100 runs`),
+        `${trendLine(result)} (expected ${drewWeight(480).toFixed(2)})`);
+    const line = kindLine(result);
+    assertTrue(line.includes('drew 360 runs: +1.00 MB per 100 runs') &&
+        line.includes('did not draw 120 runs: +0.00 MB per 100 runs'), line);
+    assertEqual(verdictOf(result, DREW_TREND), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('a MemoryPeak leak in the runs that do not draw fails check 4', () => {
+    // 3 MB per 100 runs (6 % of the mean) in the kind with about 23 % of the weight.
+    const result = soak({updater: {drew: MIX_DREW, peak: twoLevels({idleLeak: 3})}});
+    assertEqual(verdictOf(result, PEAK_TREND), 'FAIL');
+    assertTrue(trendLine(result).startsWith(`  peak trend: ${(3 * (1 - drewWeight(480))).toFixed(2)} MB per 100 runs`),
+        trendLine(result));
+    assertEqual(result.status, 1, 'exit status');
+});
+
+const DREW_TREND = 'sway-updater: the MemoryPeak trend of the runs that drew is less than 1 % of their mean peak';
+const IDLE_TREND = 'sway-updater: the MemoryPeak trend of the runs that did not draw is less than 1 % of their mean peak';
+
+test('a kind with 100 runs or more gets its own MemoryPeak trend verdict: a leak only in the runs that do not draw fails', () => {
+    // 0.4 MB per 100 runs in the 120 runs that do not draw: about 1.4 % of their mean
+    // (29.5 MB), but less than 1 % of the mean of all runs. The common slope is about 0.09.
+    const result = soak({updater: {drew: MIX_DREW, peak: twoLevels({idleLeak: 0.4})}, control: {setEvery: 40}});
+    assertEqual(verdictOf(result, PEAK_TREND), 'PASS');
+    assertEqual(verdictOf(result, DREW_TREND), 'PASS');
+    assertEqual(verdictOf(result, IDLE_TREND), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+    // A fall is also a trend: abs() of the slope.
+    const falling = soak({updater: {drew: MIX_DREW, peak: twoLevels({idleLeak: -0.4})}, control: {setEvery: 40}});
+    assertEqual(verdictOf(falling, PEAK_TREND), 'PASS');
+    assertEqual(verdictOf(falling, IDLE_TREND), 'FAIL');
+    const flat = soak({updater: {drew: MIX_DREW, peak: twoLevels()}, control: {setEvery: 40}});
+    assertEqual(verdictOf(flat, DREW_TREND), 'PASS');
+    assertEqual(verdictOf(flat, IDLE_TREND), 'PASS');
+    // A kind with fewer than 100 runs is an INFO line only: 1 run, or 48 runs with the same
+    // leak, that do not draw.
+    const one = soak({updater: {changeEvery: 1, drew: n => n !== 1, peak: n => (n === 1 ? 29 : 57) * MB}});
+    assertEqual(verdictOf(one, DREW_TREND), 'PASS');
+    assertTrue(!one.lines.some(line => line.includes('the runs that did not draw is less')), one.output);
+    const few = n => n % 10 !== 5;
+    const some = soak({updater: {changeEvery: 1, drew: few,
+        peak: n => Math.round(MB * (few(n) ? 57 : 29 + 0.4 * (n + 1) / 100))}});
+    assertTrue(kindLine(some).includes('did not draw 48 runs'), kindLine(some));
+    assertEqual(verdictOf(some, DREW_TREND), 'PASS');
+    assertTrue(!some.lines.some(line => line.includes('the runs that did not draw is less')), some.output);
+});
+
+test('with one kind of run, or a kind with 1 run, the MemoryPeak trend is the single line of all runs', () => {
+    // Every run draws: the old rule, which passes at 0.9 % and fails at 1.1 % of the mean per 100 runs.
+    for (const [share, expected] of [[0.009, 'PASS'], [0.011, 'FAIL']]) {
+        const peak = n => Math.round(50 * MB * (1 + share * (n + 1) / 100));
+        const result = soak({updater: {changeEvery: 1, peak}});
+        assertEqual(verdictOf(result, PEAK_TREND), expected, result.output);
+        const peaks = Array.from({length: 480}, (_, n) => peak(n));
+        assertTrue(trendLine(result).startsWith(`  peak trend: ${plainTrend(peaks)} MB per 100 runs`), trendLine(result));
+        assertTrue(kindLine(result).includes('drew 480 runs') && kindLine(result).includes('did not draw 0 runs'),
+            kindLine(result));
+    }
+    // One run (run 2) does not draw: the line goes through all runs, that run too.
+    const peak = n => (n === 1 ? 29 : 57) * MB;
+    const one = soak({updater: {changeEvery: 1, drew: n => n !== 1, peak}});
+    const peaks = Array.from({length: 480}, (_, n) => peak(n));
+    assertTrue(plainTrend(peaks) !== '0.00', plainTrend(peaks));
+    assertTrue(trendLine(one).startsWith(`  peak trend: ${plainTrend(peaks)} MB per 100 runs`), trendLine(one));
+    assertTrue(kindLine(one).includes('did not draw 1 runs'), kindLine(one));
 });
 
 test('runs that use 1 % of the time or more fail check 4', () => {
