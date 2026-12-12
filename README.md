@@ -60,7 +60,7 @@ So this version does not use hyprpaper.
 If hyprpaper runs on Hyprland, the install stops with this message:
 
 ```
-hyprpaper on Hyprland is not supported in this version: it shows the background between two pictures. Use awww (start awww-daemon; it wins when both run). See the README.
+hyprpaper on Hyprland is not supported in this version: it shows the background between two pictures. Use awww: start awww-daemon, remove the line that starts hyprpaper, and run pkill -x hyprpaper (hyprpaper can cover awww). See the README.
 ```
 
 To use awww on Hyprland:
@@ -73,9 +73,29 @@ To use awww on Hyprland:
 
    Hyprland 0.55 and newer reads `hyprland.lua`. With that file,
    `hyprctl dispatch` takes a Lua expression.
-4. Run `./install.sh` again.
+4. Remove the line that starts hyprpaper from your Hyprland config, then
+   stop hyprpaper: `pkill -x hyprpaper`.
+5. Run `./install.sh` again.
 
-When `awww-daemon` and `hyprpaper` both run, the updater uses awww.
+### awww next to hyprpaper or swaybg
+
+When `awww-daemon` runs, the updater uses awww, also when hyprpaper or
+swaybg runs too. But the other program can cover the map: the compositor
+shows a background that starts later above one that started earlier. Sway
+starts its swaybg again at each `swaymsg reload`. In the Sway test, swaybg
+then covered awww. In that case, `awww query` shows the map, each run
+succeeds, and you see your old wallpaper.
+
+So, when hyprpaper or swaybg runs next to awww, the install continues and
+prints the steps to stop it. Each run also writes the same warning to the
+journal (`journalctl --user -u wayland-air-raid-map.service`). The steps:
+
+- swaybg on Sway: remove the `output * bg` line from `~/.config/sway/config`,
+  then run `swaymsg reload`.
+- swaybg on Hyprland or niri: remove the line that starts swaybg, then run
+  `pkill -x swaybg`.
+- hyprpaper: remove the line that starts hyprpaper, then run
+  `pkill -x hyprpaper`.
 
 ### swaybg: not supported
 
