@@ -20,7 +20,8 @@
 //   A pair is <p>-updater and <p>-control. A control without an updater (for example
 //   hyprpaper-control) is information only: its numbers are printed, not judged, and its
 //   data problems are WARNING lines. An updater-only role (the 1-hour run of another pair)
-//   has no control: it gets the data checks and check 4; the numbers of its wallpaper
+//   has no control: it gets the data checks, check 4 and the picture-change rule of
+//   check 5 (at least 10 changes per hour); the numbers of its wallpaper
 //   program are printed, with a REVIEW line for 1 % of one core or more, or a PSS rise
 //   above 1 unit.
 //   The soak is over when the file "done" exists, or with --final. Before that, the
@@ -30,7 +31,8 @@
 //   end, the samples cover the planned seconds of the role (90 s slack).
 //   Check 4 (each updater role): no gap between run starts above 90 s (with the gaps
 //   from the first sample to the first run and from the last run to the last sample);
-//   at least 90 % of the runs that 30 s steps allow (one run of slack); MemoryPeak for
+//   at least 90 % of the runs that 30 s steps allow (one run of slack); at least 90 % of
+//   the runs succeed (result "success" and status 0); MemoryPeak for
 //   every run; CPUUsageNSec for every run; the MemoryPeak trend is less than 1 % of the
 //   mean peak per 100 runs; the CPU time of all runs is less than 1 % of the time;
 //   journal.txt has lines. Each run that did not succeed is a REVIEW line: its cause
@@ -160,6 +162,7 @@ const median = values => {
 const MAX_SAMPLE_GAP_S = 150;   // samples every 60 s
 const MAX_RUN_GAP_S = 90;       // a run every 30 s
 const MIN_RUN_SHARE = 0.9;      // of the runs that 30 s steps allow
+const MIN_SUCCESS_SHARE = 0.9;  // of the runs of an updater role
 const EXPECT_SLACK_S = 90;      // the last sample can be up to one step early
 const UNIT_KB = 8100;           // one 1920x1080 RGBA picture buffer
 const RISE_LIMIT_UNITS = 1;     // the added rise of the PSS plateau
@@ -298,6 +301,9 @@ function runChecks(role, final) {
     verdict(runs.length + 1 >= MIN_RUN_SHARE * expectedRuns,
         `${role.name}: at least ${MIN_RUN_SHARE * 100} % of the possible runs, with one run of slack ` +
         `(${runs.length} of ${fixed(expectedRuns, 1)})`);
+    // The same success test as the REVIEW line below: result "success" and status 0.
+    verdict(runs.length - bad.length >= MIN_SUCCESS_SHARE * runs.length,
+        `${role.name}: at least ${MIN_SUCCESS_SHARE * 100} % of the runs succeed (${runs.length - bad.length} of ${runs.length})`);
     verdict(measured.length === runs.length, `${role.name}: systemd records MemoryPeak for every run`);
     verdict(timed.length === runs.length, `${role.name}: systemd records CPUUsageNSec for every run` +
         (timed.length === runs.length ? '' : ` (CPU data missing for ${runs.length - timed.length} of ${runs.length} runs)`));
@@ -434,10 +440,16 @@ function pairChecks(updater, control, final) {
     if (!final) pendingLine(`${updater.name}: check 5 uses ${hms(cut)} so far`);
 }
 
-// An updater-only role: the numbers of its wallpaper program, with no control.
+// An updater-only role: the picture changes (the rule of check 5), and the numbers of its
+// wallpaper program, with no control. Check 4 judges the runs.
 function aloneRole(role) {
     const lastElapsed = role.samples[role.samples.length - 1].elapsed_s;
     print(`${role.name}: the wallpaper program, with no control (updater-only role)`);
+    const toEpoch = role.samples[0].epoch - role.samples[0].elapsed_s + lastElapsed;
+    const changes = pictureChanges(role, toEpoch);
+    const minChanges = Math.floor(MIN_CHANGES_PER_H * hours(lastElapsed));
+    verdict(changes >= minChanges, `${role.name}: the updater changes its picture at least ${MIN_CHANGES_PER_H} times ` +
+        `per hour (${changes} changes, at least ${minChanges} in ${hms(lastElapsed)})`);
     const r = daemonSummary(role, lastElapsed, Math.min(3600, lastElapsed / 10));
     if (!r) {
         print(`  fewer than 2 samples with ${role.daemon}`);

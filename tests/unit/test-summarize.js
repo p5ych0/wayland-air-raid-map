@@ -366,6 +366,42 @@ test('an updater-only role gets check 4 and the numbers of the wallpaper program
     const busy = soak({alone: {cpu: 0.012}});
     assertTrue(busy.lines.some(line => line.startsWith('REVIEW: niri-updater: awww-daemon uses 1 % of one core or more')),
         busy.output);
+    assertEqual(verdictOf(result, ALONE_SUCCESS), 'PASS');
+    assertEqual(verdictOf(result, ALONE_RATE), 'PASS');
+});
+
+const ALONE_SUCCESS = 'niri-updater: at least 90 % of the runs succeed';
+const ALONE_RATE = 'niri-updater: the updater changes its picture at least 10 times per hour';
+const SUCCESS = 'sway-updater: at least 90 % of the runs succeed';
+const ALL_RUNS = Array.from({length: 2000}, (_, i) => i);
+
+test('an updater-only role whose runs all fail and draw no picture fails', () => {
+    const result = soak({alone: {bad: ALL_RUNS, changeEvery: 1e9}});
+    assertEqual(verdictOf(result, ALONE_SUCCESS), 'FAIL');
+    assertEqual(verdictOf(result, ALONE_RATE), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+});
+
+test('an updater-only role fails on each rule alone: failed runs, or too few picture changes', () => {
+    const failing = soak({alone: {bad: ALL_RUNS}});
+    assertEqual(verdictOf(failing, ALONE_SUCCESS), 'FAIL');
+    assertEqual(verdictOf(failing, ALONE_RATE), 'PASS');
+    assertEqual(failing.status, 1, 'exit status');
+    const still = soak({alone: {changeEvery: 1e9}});
+    assertEqual(verdictOf(still, ALONE_SUCCESS), 'PASS');
+    assertEqual(verdictOf(still, ALONE_RATE), 'FAIL');
+    assertEqual(still.status, 1, 'exit status');
+});
+
+test('fewer than 90 % runs that succeed fail check 4 of an updater role', () => {
+    // 2 of each 5 runs fail: 60 % succeed.
+    const result = soak({updater: {bad: ALL_RUNS.filter(i => i % 5 < 2)}});
+    assertEqual(verdictOf(result, SUCCESS), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+    // 1 of each 10 runs fails: 90 % succeed.
+    const edge = soak({updater: {bad: ALL_RUNS.filter(i => i % 10 === 0)}});
+    assertEqual(verdictOf(edge, SUCCESS), 'PASS');
+    assertEqual(verdictOf(soak(), SUCCESS), 'PASS');
 });
 
 test('an added PSS trend of more than 1 unit per day in the second half is a REVIEW line', () => {
