@@ -467,20 +467,74 @@ run_install
 : > "$c/restore.fail"
 run_install --uninstall
 check 'uninstall: restore fails: status' 0 "$code"
-check_true 'uninstall: restore fails prints the message' \
-    grep -qxF 'Could not restore the wallpaper. Your next login restores it from your own config.' "$c/out"
+check 'uninstall: restore fails prints the reason and what happens next' 'Could not restore the wallpaper: awww img failed
+If your config sets a wallpaper, your next login shows it.' "$(grep -A1 '^Could not restore' "$c/out")"
 check_true 'uninstall: restore fails still deletes the program' test ! -e "$app"
 kept="$c/home/.local/state/wayland-air-raid-map-saved-wallpaper.json"
 check 'uninstall: restore fails keeps the saved wallpaper' "$(cat "$c/save.json")" "$(cat "$kept" 2>&1)"
 check_true 'uninstall: restore fails prints the kept path' grep -qxF 'The saved wallpaper is in ~/.local/state/wayland-air-raid-map-saved-wallpaper.json.' "$c/out"
-check 'uninstall: restore fails hides the install-cli line' '' "$(grep 'awww img failed' "$c/err")"
+check 'uninstall: restore fails: no extra error line' '' "$(grep 'awww img failed' "$c/err")"
+
+# A second failed uninstall does not overwrite the first kept file.
+new_case kept-not-overwritten
+run_install
+echo 'x' > "$c/home/.local/state/wayland-air-raid-map-saved-wallpaper.json"
+: > "$c/restore.fail"
+run_install --uninstall
+check 'kept file: an existing one is not overwritten' 'x' "$(cat "$c/home/.local/state/wayland-air-raid-map-saved-wallpaper.json")"
+check 'kept file: the new one gets a number' "$(cat "$c/save.json")" \
+    "$(cat "$c/home/.local/state/wayland-air-raid-map-saved-wallpaper.1.json" 2>&1)"
+check_true 'kept file: the numbered path is printed' \
+    grep -qxF 'The saved wallpaper is in ~/.local/state/wayland-air-raid-map-saved-wallpaper.1.json.' "$c/out"
+
+# The next install takes the kept file back, and does not save the map that shows now.
+new_case kept-adopted
+run_install
+: > "$c/restore.fail"
+run_install --uninstall
+rm "$c/restore.fail"
+echo '{"backend":"awww","outputs":{"eDP-1":"/p/later.png"}}' > "$c/save.json"
+run_install
+check 'kept file: the next install uses it' '{"backend":"awww","outputs":{"eDP-1":"/p/first.png"}}' \
+    "$(cat "$state/saved-wallpaper.json")"
+check_true 'kept file: it is gone after the install' test ! -e "$c/home/.local/state/wayland-air-raid-map-saved-wallpaper.json"
+
+# The wallpaper now is a picture of the program: nothing is saved.
+for folder in run cache banner; do
+    new_case "ours-$folder"
+    case $folder in
+        run) picture="$c/run/wayland-air-raid-map/1920x1080@1.png" ;;
+        cache) picture="$c/home/.cache/wayland-air-raid-map/x.png" ;;
+        banner) picture="$app/banner.png" ;;
+    esac
+    printf '{"backend":"awww","outputs":{"eDP-1":"%s"}}\n' "$picture" > "$c/save.json"
+    run_install
+    check "a picture of the program ($folder): status" 0 "$code"
+    check_true "a picture of the program ($folder) is not saved" test ! -e "$state/saved-wallpaper.json"
+    check_true "a picture of the program ($folder): warning" grep -q 'warning: .*no wallpaper is saved' "$c/err"
+done
+
+# The saved file cannot be moved out of the state folder: it stays there.
+if [ "$(id -u)" -ne 0 ]; then
+    new_case keep-fails
+    run_install
+    : > "$c/restore.fail"
+    chmod 555 "$c/home/.local/state"
+    run_install --uninstall
+    chmod 755 "$c/home/.local/state"
+    check 'keep fails: status' 0 "$code"
+    check 'keep fails: the saved file stays' "$(cat "$c/save.json")" "$(cat "$state/saved-wallpaper.json" 2>&1)"
+    check_true 'keep fails: its path is printed' \
+        grep -qxF 'The saved wallpaper is in ~/.local/state/wayland-air-raid-map/saved-wallpaper.json.' "$c/out"
+    check 'keep fails: the rest of the state is gone' 'saved-wallpaper.json' "$(ls -A "$state")"
+fi
 
 new_case uninstall-no-gjs
 run_install
 run_with "$nogjs:$sys" --uninstall
 check 'uninstall without gjs: status' 0 "$code"
-check_true 'uninstall without gjs prints the message' \
-    grep -qxF 'Could not restore the wallpaper. Your next login restores it from your own config.' "$c/out"
+check_true 'uninstall without gjs prints the reason' \
+    grep -qxF 'Could not restore the wallpaper: gjs is not installed' "$c/out"
 check_true 'uninstall without gjs deletes the program' test ! -e "$app"
 check_true 'uninstall without gjs keeps the saved wallpaper' \
     test -f "$c/home/.local/state/wayland-air-raid-map-saved-wallpaper.json"

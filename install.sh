@@ -17,8 +17,9 @@ CACHE_HOME=${XDG_CACHE_HOME:-$HOME/.cache}
 CACHEDIR=$CACHE_HOME/$APP
 SAVED=$STATEDIR/saved-wallpaper.json
 # Where the uninstall keeps the saved wallpaper if it cannot put it back: outside
-# STATEDIR, which it deletes.
-KEPT=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-saved-wallpaper.json
+# STATEDIR, which it deletes. KEPT_BASE.json, or KEPT_BASE.<n>.json if that exists.
+# The next install takes it back.
+KEPT_BASE=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-saved-wallpaper
 # The record of the start lines that --add-start-line added: pairs of lines, the
 # config file and then the line.
 START_RECORD=$STATEDIR/start-line
@@ -32,7 +33,6 @@ WANTS_LINK=$UNITDIR/graphical-session.target.wants/$APP.timer
 # The files of the program in APPDIR. Not tests/ and docs/.
 PROGRAM=(core updater compositors backends failed.sh LICENSE)
 SWAYBG_PREFIX='swaybg is not supported'
-RESTORE_FAILED='Could not restore the wallpaper. Your next login restores it from your own config.'
 
 usage() {
     cat <<'EOF'
@@ -202,16 +202,100 @@ swaybg_steps() {
     exit 1
 }
 
+# The XDG_CACHE_HOME in the installed service unit, or nothing. In a unit, %% is one %.
+unit_cache_home() {
+    local value=
+    if [ -f "$UNITDIR/$APP.service" ]; then
+        value=$(sed -n '/^Environment="XDG_CACHE_HOME=/{s/^Environment="XDG_CACHE_HOME=\(.*\)"$/\1/p;q}' \
+            "$UNITDIR/$APP.service") || value=
+    fi
+    printf '%s\n' "${value//%%/%}"
+}
+
+# The folders with pictures of the program: the banner, the live map, the cache.
+own_folders() {
+    local unit_cache
+    printf '%s\n' "$APPDIR" "$NEW" "$OLD" "$CACHEDIR"
+    [ -z "${XDG_RUNTIME_DIR:-}" ] || printf '%s\n' "$XDG_RUNTIME_DIR/$APP"
+    unit_cache=$(unit_cache_home)
+    [[ $unit_cache != /* ]] || printf '%s\n' "$unit_cache/$APP"
+}
+
+# shows_own_picture <saved.json>: exit 0 if a saved output shows a file in a folder of
+# the program, 1 if not, 2 if the file is not a saved wallpaper.
+shows_own_picture() {
+    local folders=()
+    mapfile -t folders < <(own_folders)
+    "$GJS" -c '
+        const {Gio} = imports.gi;
+        const [path, ...folders] = ARGV;
+        let saved;
+        try {
+            saved = JSON.parse(new TextDecoder().decode(Gio.File.new_for_path(path).load_contents(null)[1]));
+        } catch (e) {
+            imports.system.exit(2);
+        }
+        const outputs = saved !== null && typeof saved === "object" ? saved.outputs ?? {} : {};
+        const ours = Object.values(outputs).filter(value => typeof value === "string").some(value => {
+            const file = Gio.File.new_for_path(value);
+            return folders.some(folder => {
+                const dir = Gio.File.new_for_path(folder);
+                return file.equal(dir) || file.has_prefix(dir);
+            });
+        });
+        imports.system.exit(ours ? 0 : 1);' "$1" "${folders[@]}"
+}
+
+# A kept file of an earlier uninstall, or nothing.
+first_kept() {
+    local path
+    for path in "$KEPT_BASE.json" "$KEPT_BASE".[0-9]*.json; do
+        if [ -f "$path" ]; then
+            printf '%s\n' "$path"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# A path for a new kept file that does not exist yet.
+new_kept_path() {
+    local path=$KEPT_BASE.json n=1
+    while [ -e "$path" ] || [ -L "$path" ]; do
+        path=$KEPT_BASE.$n.json
+        n=$((n + 1))
+    done
+    printf '%s\n' "$path"
+}
+
 # Step 5: save the current wallpaper. A saved file is never replaced: after a second
 # install, the uninstall must still put back the wallpaper from before the first install.
+# A file that an earlier uninstall kept is the wallpaper from before that install: use it.
+# A picture of the program is not the wallpaper of the user: save nothing then.
 save_wallpaper() {
-    local temporary=$SAVED.tmp
+    local temporary=$SAVED.tmp kept status=0
     [ -e "$SAVED" ] && return 0
     mkdir -p "$STATEDIR"
+    if kept=$(first_kept); then
+        mv -- "$kept" "$SAVED" || die "cannot move $kept to $SAVED"
+        echo "Using the saved wallpaper that an earlier uninstall kept in $(show_path "$kept")."
+        return 0
+    fi
     cli save > "$temporary" || {
         rm -f "$temporary"
         die "cannot save the current wallpaper"
     }
+    shows_own_picture "$temporary" || status=$?
+    case $status in
+        0)
+            rm -f "$temporary"
+            warn "the wallpaper now is a picture of $APP: no wallpaper is saved, and the uninstall cannot put one back"
+            return 0 ;;
+        1) ;;
+        *)
+            rm -f "$temporary"
+            die "cannot read the saved wallpaper from install-cli.js save" ;;
+    esac
     mv "$temporary" "$SAVED"
 }
 
@@ -581,27 +665,39 @@ remove_start_lines() {
     done 3< "$START_RECORD"
 }
 
-# Puts back the saved wallpaper. If that fails, the saved file stays in KEPT.
+# Puts back the saved wallpaper. If that fails, the saved file moves to a new kept
+# file outside STATEDIR. Fails (status 1) if SAVED must stay where it is.
 restore_wallpaper() {
+    local reason kept
     if [ ! -f "$SAVED" ]; then
         echo "Nothing to restore: no saved wallpaper."
         return 0
     fi
-    # The message of install-cli.js is not shown: the lines below tell what to do.
-    if GJS=$(command -v gjs) && cli restore "$SAVED" > /dev/null 2>&1; then
+    if ! GJS=$(command -v gjs); then
+        reason='gjs is not installed'
+    elif reason=$(cli restore "$SAVED" 2>&1 > /dev/null); then
         echo "Restored the saved wallpaper."
         return 0
-    fi
-    echo "$RESTORE_FAILED"
-    if mv -f -- "$SAVED" "$KEPT"; then
-        echo "The saved wallpaper is in $(show_path "$KEPT")."
     else
-        warn "cannot keep the saved wallpaper in $KEPT"
+        # The last line is the message of install-cli.js.
+        reason=${reason##*$'\n'}
+        reason=${reason#"$APP: "}
+        [ -n "$reason" ] || reason='install-cli.js restore failed'
     fi
+    echo "Could not restore the wallpaper: $reason"
+    echo "If your config sets a wallpaper, your next login shows it."
+    kept=$(new_kept_path)
+    if mv -- "$SAVED" "$kept"; then
+        echo "The saved wallpaper is in $(show_path "$kept")."
+        return 0
+    fi
+    warn "cannot move the saved wallpaper to $kept"
+    echo "The saved wallpaper is in $(show_path "$SAVED")."
+    return 1
 }
 
 uninstall_app() {
-    local unit unit_cache=
+    local unit unit_cache keep_saved=0
     # Stop the timer first: a run after the restore would set the map again.
     if [ -e "$UNITDIR/$TIMER" ]; then
         systemctl --user disable --now "$TIMER" || warn "cannot stop $TIMER"
@@ -616,24 +712,31 @@ uninstall_app() {
     fi
     reset_failed "$APP.service" "$APP-failed.service"
 
-    restore_wallpaper
+    restore_wallpaper || keep_saved=1
     if [ -f "$START_RECORD" ]; then
         remove_start_lines
     fi
 
     # The service writes its cache to the XDG_CACHE_HOME of its unit. The shell of the
-    # uninstall can have another value, so delete both folders. In a unit, %% is one %.
-    if [ -f "$UNITDIR/$APP.service" ]; then
-        unit_cache=$(sed -n '/^Environment="XDG_CACHE_HOME=/{s/^Environment="XDG_CACHE_HOME=\(.*\)"$/\1/p;q}' \
-            "$UNITDIR/$APP.service") || unit_cache=
-        unit_cache=${unit_cache//%%/%}
-    fi
+    # uninstall can have another value, so delete both folders.
+    unit_cache=$(unit_cache_home)
     for unit in "${UNITS[@]}"; do
         rm -f "$UNITDIR/$unit" "$UNITDIR/$unit.new"
     done
     # disable --now removes this link; it can stay if systemctl failed.
     rm -f "$WANTS_LINK"
-    rm -rf "$APPDIR" "$NEW" "$OLD" "$CACHEDIR" "$STATEDIR"
+    rm -rf "$APPDIR" "$NEW" "$OLD" "$CACHEDIR"
+    if [ "$keep_saved" -eq 1 ]; then
+        # Delete all of STATEDIR but the saved wallpaper.
+        (
+            shopt -s nullglob dotglob
+            for item in "$STATEDIR"/*; do
+                [ "$item" = "$SAVED" ] || rm -rf -- "$item"
+            done
+        )
+    else
+        rm -rf "$STATEDIR"
+    fi
     # Only an absolute path: a damaged line must not delete a folder below the current one.
     if [[ $unit_cache == /* ]]; then
         rm -rf "${unit_cache:?}/$APP"
