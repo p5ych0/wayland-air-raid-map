@@ -18,7 +18,8 @@
 #   WAYLAND_TEST_VM_CPUS    CPUs (default 4)
 #   WAYLAND_TEST_VM_NAME    the QEMU name of the VM (default wayland-air-raid-map-test), so
 #                           that a test run and a soak VM are easy to tell apart
-#   WAYLAND_TEST_KEEP=1     keeps the VM after the run (its ssh port is printed)
+#   WAYLAND_TEST_KEEP=1     keeps the VM after the run (its ssh port is printed). A VM that
+#                           did not start (no ssh port line) is not kept.
 # Host needs: qemu-system-x86_64 with virtio-gpu-gl and egl-headless, qemu-img, /dev/kvm,
 # ssh, ssh-keygen, curl, sha256sum, and cloud-localds or genisoimage (or mkisofs).
 
@@ -32,6 +33,9 @@ VM_CPUS=${WAYLAND_TEST_VM_CPUS:-4}
 VM_NAME=${WAYLAND_TEST_VM_NAME:-wayland-air-raid-map-test}
 VM_PORT=
 VM_PIDFILE=
+# 1 after vm_run printed the ssh port line of the VM: from then on, WAYLAND_TEST_KEEP=1
+# can keep the VM. Before, nothing names the VM, so the cleanup stops it in all cases.
+VM_RECORDED=0
 
 vm_log() {
     echo "# vm: $*" >&2
@@ -188,7 +192,7 @@ vm_run() {
     local -a env=()
     shift 2
     mkdir -p "$VM_CACHE"
-    [ -c /dev/kvm ] && [ -w /dev/kvm ] || { vm_log "/dev/kvm is not writable: add the user to the group kvm"; return 1; }
+    vm_kvm_ok || { vm_log "/dev/kvm is not writable: add the user to the group kvm"; return 1; }
     # vm_run runs in a pipeline (a subshell): the trap ends only this subshell. It is set
     # before the provisioning, so it also stops the QEMU of the provisioning (vm_stop
     # uses the pid file of the last vm_boot).
@@ -201,6 +205,7 @@ vm_run() {
     # WAYLAND_TEST_MACHINE_FILE (run.sh): tests/leak/soak.sh finds the VM there.
     [ -z "${WAYLAND_TEST_MACHINE_FILE:-}" ] || echo "vm $VM_PORT $VM_PIDFILE $disk" > "$WAYLAND_TEST_MACHINE_FILE"
     echo "# vm: ssh port $VM_PORT, $(vm_ssh uname -r), memory $VM_MEMORY MiB, $VM_CPUS CPUs"
+    VM_RECORDED=1
     tar -C "$repo" --exclude=./.git --exclude=./tests/wayland/out --exclude=./tests/wayland/.cache \
         --exclude=./tests/leak/.cache --exclude=./tests/leak/out --exclude=./.superpowers --exclude=./.worktrees -cf - . |
         vm_ssh 'sudo rm -rf /repo /out && sudo mkdir -p /repo /out && sudo tar -C /repo -xf - && sudo chown -R root:root /repo' ||
@@ -215,10 +220,19 @@ vm_run() {
     return $status
 }
 
+vm_kvm_ok() {
+    [ -c /dev/kvm ] && [ -w /dev/kvm ]
+}
+
+# The EXIT trap of vm_run. WAYLAND_TEST_KEEP=1 keeps only a VM that has its ssh port line:
+# a VM whose boot failed after QEMU started would stay with no record.
 vm_cleanup() {
     if [ "${WAYLAND_TEST_KEEP:-}" = 1 ]; then
-        vm_log "VM kept: ssh -i $VM_CACHE/key -p $VM_PORT tester@127.0.0.1 (pid file $VM_PIDFILE)"
-        return
+        if [ "$VM_RECORDED" = 1 ]; then
+            vm_log "VM kept: ssh -i $VM_CACHE/key -p $VM_PORT tester@127.0.0.1 (pid file $VM_PIDFILE)"
+            return
+        fi
+        vm_log "the VM did not start: it is not kept (WAYLAND_TEST_KEEP=1)"
     fi
     vm_stop
     rm -f "$VM_CACHE/run-$$.qcow2"

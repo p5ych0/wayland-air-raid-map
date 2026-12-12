@@ -16,6 +16,14 @@ check() { # check <name> <expected> <actual>
     if [ "$2" = "$3" ]; then ok "$1"; else nok "$1" "expected [$2] got [$3]"; fi
 }
 
+# source_vm <out> <repo>: loads vm.sh with the variables of run.sh, in the caller's shell.
+source_vm() {
+    # shellcheck disable=SC2034 # vm.sh uses here, repo and out.
+    here=$root/tests/wayland repo=$2 out=$1
+    # shellcheck source-path=SCRIPTDIR/../wayland source=vm.sh
+    . "$root/tests/wayland/vm.sh"
+}
+
 # cleanup_case <name> <status of the poweroff ssh>: a VM run ends. The fake QEMU stops
 # at the poweroff. Writes the exit status of the run to $tmp/<name>/code.
 cleanup_case() {
@@ -26,9 +34,7 @@ cleanup_case() {
     (sleep 60 > /dev/null 2>&1 & echo $! > "$dir/vm.pid")
     (
         set -euo pipefail
-        here=$root/tests/wayland repo=$root out=$dir
-        # shellcheck source-path=SCRIPTDIR/../wayland source=vm.sh
-        . "$root/tests/wayland/vm.sh"
+        source_vm "$dir" "$root"
         VM_CACHE=$dir/cache
         VM_PORT=2222
         VM_PIDFILE=$dir/vm.pid
@@ -64,6 +70,80 @@ cleanup_case ssh-ok 0
 d=$tmp/ssh-ok
 check 'vm_cleanup: status after a good poweroff ssh' 0 "$(cat "$d/code")"
 check 'vm_cleanup: the run disk is deleted after a good poweroff ssh' '' "$(ls "$d/cache")"
+
+# run_case <name> <keep> <boot|session>: vm_run with fakes for the steps around QEMU. boot:
+# vm_boot starts the fake QEMU (a detached sleep) and then fails (no ssh). session: the
+# boot works, and the session script fails. Writes the exit status of run.sh's pipeline
+# side to $tmp/<name>/code.
+run_case() {
+    local dir=$tmp/$1 keep=$2 fail_at=$3
+    mkdir -p "$dir/cache" "$dir/repo" "$dir/bin"
+    # A fake qemu-img: creates its last argument (the overlay file).
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\nfor last; do :; done\n: > "$last"\n' > "$dir/bin/qemu-img"
+    chmod +x "$dir/bin/qemu-img"
+    (
+        set -euo pipefail
+        PATH=$dir/bin:$PATH
+        source_vm "$dir" "$dir/repo"
+        VM_CACHE=$dir/cache
+        [ "$keep" = 0 ] || export WAYLAND_TEST_KEEP=1
+        # The fakes: vm_run calls them.
+        # shellcheck disable=SC2329
+        {
+            vm_kvm_ok() { :; }
+            vm_base() { :; }
+            vm_seed() { :; }
+            vm_provisioned() { :; }
+            vm_boot() {
+                VM_PORT=2222
+                VM_PIDFILE=$dir/vm.pid
+                (sleep 60 > /dev/null 2>&1 & echo $! > "$VM_PIDFILE")
+                [ "$fail_at" != boot ]
+            }
+            vm_ssh() {
+                echo "$*" >> "$dir/ssh.log"
+                case $* in
+                    'sudo systemctl poweroff') kill "$(cat "$VM_PIDFILE")"; return 255 ;;
+                    uname*) echo 6.0-test ;;
+                    'sudo rm -rf /repo'*) cat > /dev/null ;;
+                    'sudo env '*) return 1 ;;
+                    'sudo tar -C /out -cf - .') tar -cf - -T /dev/null ;;
+                esac
+            }
+        }
+        vm_run hyprland awww install > /dev/null
+    ) 2> "$dir/err"
+    # shellcheck disable=SC2031
+    echo $? > "$dir/code"
+}
+
+# vm_boot fails after QEMU started (for example no ssh after 180 s). No line names the
+# VM, so WAYLAND_TEST_KEEP=1 must not keep it: the cleanup stops QEMU and deletes the disk.
+run_case keep-boot-fails 1 boot
+d=$tmp/keep-boot-fails
+check 'vm_run, KEEP=1, boot fails: the run fails' 1 "$(cat "$d/code")"
+check 'vm_run, KEEP=1, boot fails: QEMU is stopped' 'sudo systemctl poweroff' "$(grep poweroff "$d/ssh.log")"
+check 'vm_run, KEEP=1, boot fails: the run disk is deleted' '' "$(ls "$d/cache")"
+check 'vm_run, KEEP=1, boot fails: the pid file is deleted' 'no' "$([ -e "$d/vm.pid" ] && echo yes || echo no)"
+check 'vm_run, KEEP=1, boot fails: the message says that the VM is not kept' \
+    '# vm: the VM did not start: it is not kept (WAYLAND_TEST_KEEP=1)' "$(grep 'not kept' "$d/err")"
+
+run_case boot-fails 0 boot
+d=$tmp/boot-fails
+check 'vm_run, boot fails: the run disk is deleted' '' "$(ls "$d/cache")"
+
+# After the boot, the VM has a record (its ssh port line): KEEP=1 keeps it, also when the
+# session fails, so that the failure can be examined.
+run_case keep-session-fails 1 session
+d=$tmp/keep-session-fails
+check 'vm_run, KEEP=1, session fails: the run fails' 1 "$(cat "$d/code")"
+check 'vm_run, KEEP=1, session fails: no poweroff' '' "$(grep poweroff "$d/ssh.log")"
+check 'vm_run, KEEP=1, session fails: the run disk stays' "run-$$.qcow2" "$(ls "$d/cache")"
+check 'vm_run, KEEP=1, session fails: QEMU still runs' 'yes' \
+    "$(kill -0 "$(cat "$d/vm.pid")" 2> /dev/null && echo yes || echo no)"
+check 'vm_run, KEEP=1, session fails: the VM kept line' 1 "$(grep -c 'VM kept' "$d/err")"
+kill "$(cat "$d/vm.pid")" 2> /dev/null
 
 echo "1..$n"
 exit $fail
