@@ -36,7 +36,8 @@ for tool in bash sh cat sed awk grep cp mv rm mkdir dirname basename readlink ch
 done
 
 # The fake gjs. FAKE is the folder of one case: detect.json or detect.err, save.json,
-# startline-for.json, os-release, restore.fail. startline.file and startline.line give
+# startline-for.json, os-release, restore.fail, restore.json, clear-own.json,
+# clear-own.fail. startline.file and startline.line give
 # the startline result: present is true when a line-based config ("#" marker) has the
 # line. With target.active, the line is not needed when the manager has SWAYSOCK
 # (manager.SWAYSOCK, from the fake systemctl) and SWAYSOCK is not a name after startline. startline-for <the start command> gives the
@@ -87,7 +88,10 @@ case \$3 in
             "\$(json "\$file")" "\$(json "\$marker")" "\$(json "\$line")" "\$present" ;;
     restore)
         if [ -e "\$FAKE/restore.fail" ]; then echo "wayland-air-raid-map: awww img failed" >&2; exit 1; fi
-        echo '{"restored":["eDP-1"]}' ;;
+        if [ -e "\$FAKE/restore.json" ]; then cat "\$FAKE/restore.json"; else echo '{"restored":["eDP-1"],"cleared":[]}'; fi ;;
+    clear-own)
+        if [ -e "\$FAKE/clear-own.fail" ]; then echo "wayland-air-raid-map: No supported wallpaper program runs." >&2; exit 1; fi
+        if [ -e "\$FAKE/clear-own.json" ]; then cat "\$FAKE/clear-own.json"; else echo '{"cleared":[]}'; fi ;;
     *) exit 9 ;;
 esac
 EOF
@@ -835,8 +839,9 @@ run_install --uninstall
 check 'uninstall: status' 0 "$code"
 check 'uninstall removes only the added line' "$(cat "$c/original")
 bindsym \$mod+d exec fuzzel" "$(cat "$config")"
-check_true 'uninstall restores the saved wallpaper' \
-    grep -q "install-cli.js restore $state/saved-wallpaper.json\$" "$c/log"
+check_true 'uninstall restores the saved wallpaper and gives the folders of the program' \
+    grep -qF "install-cli.js restore $state/saved-wallpaper.json $app $app.new $app.old $c/home/.cache/wayland-air-raid-map $c/run/wayland-air-raid-map" "$c/log"
+check_true 'uninstall names the restored outputs' grep -qxF 'Restored the saved wallpaper on eDP-1.' "$c/out"
 check_true 'uninstall stops the timer before the restore' \
     test "$(grep -n 'disable --now wayland-air-raid-map.timer' "$c/log" | cut -d: -f1)" -lt \
     "$(grep -n 'install-cli.js restore' "$c/log" | cut -d: -f1)"
@@ -906,9 +911,33 @@ new_case uninstall-nothing
 run_install --uninstall
 check 'uninstall with nothing installed: status' 0 "$code"
 check_true 'uninstall with nothing installed: one calm line' \
-    grep -qxF 'Nothing to restore: no saved wallpaper.' "$c/out"
+    grep -qxF 'Nothing was saved, and no output shows the map.' "$c/out"
 check 'uninstall with nothing installed: no restore call' '' "$(grep 'install-cli.js restore' "$c/log")"
+check_true 'uninstall with nothing saved: clear-own with the folders of the program' \
+    grep -qF "install-cli.js clear-own $app $app.new" "$c/log"
 check 'uninstall with nothing installed: no error' '' "$err"
+
+# A fresh awww-daemon showed a color at the install: the saved file has no picture, or
+# there is no saved file. The map must not stay (the README path for hyprpaper and
+# swaybg users).
+new_case uninstall-cleared
+echo '{"cleared":["HEADLESS-1","DP-2"]}' > "$c/clear-own.json"
+run_install --uninstall
+check 'nothing saved, the map shown: the outputs are named' 'Nothing was saved; cleared the map from HEADLESS-1, DP-2.' "$(grep -v uninstalled "$c/out")"
+echo '{"restored":[],"cleared":["HEADLESS-1"]}' > "$c/restore.json"
+mkdir -p "$state"; echo '{"backend":"awww","outputs":{}}' > "$state/saved-wallpaper.json"
+run_install --uninstall
+check 'an empty saved file: the map is cleared' 'Nothing was saved; cleared the map from HEADLESS-1.' "$(grep -v uninstalled "$c/out")"
+echo '{"restored":["eDP-1","HDMI-A-1"],"cleared":["DP-2"]}' > "$c/restore.json"
+mkdir -p "$state"; echo '{"backend":"awww","outputs":{}}' > "$state/saved-wallpaper.json"
+run_install --uninstall
+check 'restored, and one output still showed the map' 'Restored the saved wallpaper on eDP-1, HDMI-A-1.
+Cleared DP-2: it showed the map.' "$(grep -v uninstalled "$c/out")"
+: > "$c/clear-own.fail"
+run_install --uninstall
+check 'nothing saved, clear-own fails: status 0' 0 "$code"
+check 'nothing saved, clear-own fails: the reason' 'Nothing was saved. Could not clear the map: No supported wallpaper program runs.
+If your config sets a wallpaper, your next login shows it.' "$(grep -v uninstalled "$c/out")"
 
 new_case uninstall-changed
 mkdir -p "$(dirname "$config")"

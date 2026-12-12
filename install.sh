@@ -908,24 +908,68 @@ remove_start_lines() {
     fi
 }
 
-# Puts back the saved wallpaper. If that fails, the saved file moves to KEPT, outside
-# STATEDIR, and its path is printed. Fails (status 1) if SAVED must stay where it is.
+# list_text <json> <key>: the array under key as "A, B", or nothing.
+list_text() {
+    "$GJS" -c '
+        const value = JSON.parse(ARGV[0])[ARGV[1]];
+        if (!Array.isArray(value) || value.some(item => typeof item !== "string" || item.includes("\n")))
+            throw new Error("not a list of names");
+        print(value.join(", "));' "$1" "$2"
+}
+
+# Puts back the saved wallpaper (pictures and colors). Then each output that still
+# shows a picture of the program gets black: a new awww-daemon shows a color, and an
+# install that saved nothing (or only colors) must not leave the frozen map. If the
+# restore fails, the saved file moves to KEPT, outside STATEDIR, and its path is
+# printed. Fails (status 1) if SAVED must stay where it is.
 restore_wallpaper() {
-    local reason
-    if [ ! -f "$SAVED" ]; then
-        echo "Nothing to restore: no saved wallpaper."
+    local reason='' json='' errors restored='' cleared='' output
+    local -a folders=() names=()
+    if GJS=$(command -v gjs); then
+        mapfile -t folders < <(own_folders)
+        errors=$(mktemp) || errors=/dev/null
+        if [ -f "$SAVED" ]; then
+            json=$(cli restore "$SAVED" "${folders[@]}" 2> "$errors") || reason=$(cat "$errors" 2> /dev/null)
+        else
+            json=$(cli clear-own "${folders[@]}" 2> "$errors") || reason=$(cat "$errors" 2> /dev/null)
+        fi
+        [ "$errors" = /dev/null ] || rm -f -- "$errors"
+        if [ -n "$reason" ]; then
+            # The last line is the message of install-cli.js.
+            reason=${reason##*$'\n'}
+            reason=${reason#"$APP: "}
+        elif [ -z "$json" ]; then
+            reason='install-cli.js failed'
+        else
+            # clear-own gives no "restored" list.
+            [ ! -f "$SAVED" ] || restored=$(list_text "$json" restored 2> /dev/null) ||
+                reason='cannot read the result of install-cli.js restore'
+            cleared=$(list_text "$json" cleared 2> /dev/null) ||
+                reason='cannot read the result of install-cli.js'
+        fi
+    else
+        reason='gjs is not installed'
+    fi
+    if [ -z "$reason" ]; then
+        if [ -n "$restored" ]; then
+            echo "Restored the saved wallpaper on $restored."
+            if [ -n "$cleared" ]; then
+                IFS=',' read -ra names <<< "$cleared"
+                for output in "${names[@]}"; do
+                    echo "Cleared ${output# }: it showed the map."
+                done
+            fi
+        elif [ -n "$cleared" ]; then
+            echo "Nothing was saved; cleared the map from $cleared."
+        else
+            echo "Nothing was saved, and no output shows the map."
+        fi
         return 0
     fi
-    if ! GJS=$(command -v gjs); then
-        reason='gjs is not installed'
-    elif reason=$(cli restore "$SAVED" 2>&1 > /dev/null); then
-        echo "Restored the saved wallpaper."
+    if [ ! -f "$SAVED" ]; then
+        echo "Nothing was saved. Could not clear the map: $reason"
+        echo "If your config sets a wallpaper, your next login shows it."
         return 0
-    else
-        # The last line is the message of install-cli.js.
-        reason=${reason##*$'\n'}
-        reason=${reason#"$APP: "}
-        [ -n "$reason" ] || reason='install-cli.js restore failed'
     fi
     echo "Could not restore the wallpaper: $reason"
     echo "If your config sets a wallpaper, your next login shows it."

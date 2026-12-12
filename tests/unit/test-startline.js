@@ -220,6 +220,44 @@ test('cli restore with no picture left says so', async () => {
         readFile: () => '{"backend":"awww","outputs":{"HDMI-A-1":"/media/usb/x.png"}}'}));
     assertEqual(r.stderr, 'wayland-air-raid-map: saved wallpaper missing for HDMI-A-1: /media/usb/x.png');
 });
+// The folders after "restore <file>" are the folders of the program. After the restore,
+// each output that still shows a file in one of them is filled with black: the frozen
+// map must not stay after the uninstall.
+const QUERY = (images, colors = {}) => ({stdout: JSON.stringify({'': [
+    ...Object.entries(images).map(([name, image]) => ({name, displaying: {image}})),
+    ...Object.entries(colors).map(([name, color]) => ({name, displaying: {color}}))]})});
+test('cli restore puts back the colors and clears the outputs that show the map', async () => {
+    const runner = fakeRunner([[/^awww img/, {}], [/^awww clear/, {}],
+        [/^awww query --json/, QUERY({'eDP-1': '/etc/hostname', 'DP-2': '/run/user/1/wayland-air-raid-map/picture-a.png'}, {'HDMI-A-1': '#ff356b3a'})]]);
+    const r = await runCli(['restore', '/f.json', '/run/user/1/wayland-air-raid-map', '/app'], {env: {SWAYSOCK: '/s'}, runner,
+        procNames: new Set(['awww-daemon']),
+        readFile: () => '{"backend":"awww","outputs":{"eDP-1":"/etc/hostname"},"colors":{"HDMI-A-1":"3a6b35"}}'});
+    assertEqual(r.status, 0, r.stderr);
+    assertDeepEqual(out(r), {restored: ['eDP-1', 'HDMI-A-1'], cleared: ['DP-2']});
+    assertDeepEqual(runner.calls.filter(c => c[1] === 'clear'), [['awww', 'clear', '-o', 'HDMI-A-1', '3a6b35'],
+        ['awww', 'clear', '-o', 'DP-2', '000000']]);
+});
+test('cli restore of a file with no outputs clears the map', async () => {
+    const runner = fakeRunner([[/^awww clear/, {}],
+        [/^awww query --json/, QUERY({'HEADLESS-1': '/run/user/1/wayland-air-raid-map/picture-a.png'})]]);
+    const r = await runCli(['restore', '/f.json', '/run/user/1/wayland-air-raid-map'], {env: {SWAYSOCK: '/s'}, runner,
+        procNames: new Set(['awww-daemon']), readFile: () => '{"backend":"awww","outputs":{}}'});
+    assertDeepEqual(out(r), {restored: [], cleared: ['HEADLESS-1']});
+});
+test('cli clear-own clears the outputs that show the map', async () => {
+    const runner = fakeRunner([[/^awww clear/, {}],
+        [/^awww query --json/, QUERY({A: '/run/user/1/wayland-air-raid-map/picture-a.png', B: '/home/u/w.png'})]]);
+    const r = await runCli(['clear-own', '/run/user/1/wayland-air-raid-map'], {env: {SWAYSOCK: '/s'}, runner,
+        procNames: new Set(['awww-daemon']), readFile: () => null});
+    assertEqual(r.status, 0, r.stderr);
+    assertDeepEqual(out(r), {cleared: ['A']});
+    assertDeepEqual(runner.calls.at(-1), ['awww', 'clear', '-o', 'A', '000000']);
+});
+test('cli clear-own fails with one line when no wallpaper program runs', async () => {
+    const r = await runCli(['clear-own', '/x'], opts({SWAYSOCK: '/s'}, []));
+    assertEqual(r.status, 1);
+    assertEqual(/^wayland-air-raid-map: No supported wallpaper program runs/.test(r.stderr), true, r.stderr);
+});
 test('cli restore without a file or with bad JSON fails', async () => {
     assertEqual((await runCli(['restore'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon'])}))).status, 1);
     assertEqual((await runCli(['restore', '/f'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon']), readFile: () => '{x'}))).status, 1);

@@ -13,7 +13,13 @@
 //   banner-sizes     -> {sizes: "<W>x<H> ..."}: the physical sizes of the monitors, once
 //                       each, for the full-size failure banners (updater/banner.js)
 //   save             -> {backend, outputs}: the wallpaper now, for uninstall
-//   restore <file>   -> gives the saved wallpaper back; fails if a saved picture is missing
+//   restore <file> [<folder>...]
+//                    -> {restored, cleared}: gives the saved wallpaper back (pictures and
+//                       colors); fails if a saved picture is missing. Then fills each
+//                       output that still shows a file in a folder of the program with
+//                       black (cleared), so that the frozen map does not stay.
+//   clear-own [<folder>...]
+//                    -> {cleared}: the second part of restore only, when nothing is saved
 // Success: JSON on stdout, exit 0. Failure: one line on stderr, exit 1.
 import GLib from 'gi://GLib';
 import System from 'system';
@@ -21,6 +27,7 @@ import {detectBackend} from '../backends/index.js';
 import {detectCompositor, readMonitors} from '../compositors/index.js';
 import {PIXEL_CAP} from '../core/layout.js';
 import {realRunner} from './command.js';
+import {ownTest} from './own-picture.js';
 import {processNames} from './processes.js';
 import {startLine, startTarget} from './startline.js';
 
@@ -101,6 +108,13 @@ async function startLineCommand({env, runner, readFile}, cmd = null, absent = []
     return startLine(input);
 }
 
+// Fills each output that shows a file in one of the folders with black. A backend
+// without clearOwn (hyprpaper) clears nothing.
+async function clearOwn(backend, runner, folders) {
+    if (folders.length === 0 || typeof backend.clearOwn !== 'function') return [];
+    return backend.clearOwn(runner, ownTest(folders));
+}
+
 // argv: the arguments after the script name. Returns {status, stdout, stderr}.
 // readFile(path) returns the text, or null if the file does not exist.
 export async function runCli(argv, {env, runner, procNames, readFile}) {
@@ -143,16 +157,23 @@ export async function runCli(argv, {env, runner, procNames, readFile}) {
             if (saved?.backend !== backend.name)
                 throw new Error(`The saved wallpaper is from ${saved?.backend}, but ${backend.name} runs. Start ${saved?.backend} and try again.`);
             const {restored, skipped} = await backend.restore(runner, saved);
+            const cleared = await clearOwn(backend, runner, args.slice(1));
             const missing = Object.entries(skipped ?? {});
             if (missing.length > 0) {
                 const done = restored?.length ? `restored ${restored.join(', ')}; ` : '';
+                const map = cleared.length ? `; cleared the map from ${cleared.join(', ')}` : '';
                 throw new Error(`${done}saved wallpaper missing for ${missing.map(([output]) => output).join(', ')}: ` +
-                    `${missing.map(([, path]) => path).join(', ')}`);
+                    `${missing.map(([, path]) => path).join(', ')}${map}`);
             }
-            return ok({restored});
+            return ok({restored, cleared});
+        }
+        case 'clear-own': {
+            const compositor = requireCompositor(env);
+            const backend = detectBackend(compositor.name, procNames);
+            return ok({cleared: await clearOwn(backend, runner, args)});
         }
         default:
-            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, startline-for <command>, banner-sizes, save or restore <file>.`);
+            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, startline-for <command>, banner-sizes, save, restore <file> or clear-own.`);
         }
     } catch (e) {
         return fail(messageOf(e));

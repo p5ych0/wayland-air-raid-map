@@ -458,7 +458,11 @@ Install (`./install.sh`):
 3. Find the compositor and the wallpaper program. If either is not
    supported, stop with a message.
 4. Save the current wallpaper:
-   - awww: the output and file of each monitor, from `awww query`.
+   - awww: the output and file of each monitor, from `awww query`, and the
+     color of each monitor that shows a color. A new `awww-daemon` shows a
+     color, not a picture. awww 0.12.1 writes the color in `awww query --json`
+     as `#` and the hex of a little-endian u32 of [r, g, b, a] (`3a6b35` is
+     `#ff356b3a`; a new daemon is `#0`), and in the text form as `3A6B35`.
    - hyprpaper (when the pair is turned on again): `hyprctl hyprpaper listactive`.
 5. Copy the program to `~/.local/share/wayland-air-raid-map/`. Draw the
    failure banner there. Before the swap, stop the timer, the service and then
@@ -490,7 +494,14 @@ package must have the file that the check loads, as in the GNOME version.
 Uninstall (`./install.sh --uninstall`):
 
 1. Stop and disable the timer.
-2. Put back the saved wallpaper with the same wallpaper program.
+2. Put back the saved wallpaper with the same wallpaper program: the
+   pictures with `awww img --resize crop`, the colors with
+   `awww clear <rrggbb> -o OUT`. Then fill each output that still shows a file
+   in a folder of the program with black (`awww clear 000000 -o OUT`), also
+   when nothing was saved, so that the frozen map does not stay. The script
+   names the outputs: "Restored the saved wallpaper on <outputs>.",
+   "Cleared <output>: it showed the map.", or "Nothing was saved; cleared the
+   map from <outputs>.".
 3. If the script added the start line, remove it.
 4. Delete the program, the units, the cache, the state, and the pictures.
 5. If step 2 fails, tell the user that the next login restores the wallpaper
