@@ -104,7 +104,9 @@ async function main() {
         // before the run starts (the wallpaper program check). An error while the socket
         // is gone is a warning, and the failure banner must not start.
         if (!sessionEnded(compositor, env)) {
-            if (e?.noProgram && socketAgeMs(compositor.socketPath(env)) < LOGIN_WAIT_MS) {
+            // A negative age (the clock went back) is not a new session.
+            const age = e?.noProgram ? socketAgeMs(compositor.socketPath(env)) : Infinity;
+            if (age >= 0 && age < LOGIN_WAIT_MS) {
                 print(`${NAME}: waiting for the wallpaper program: the session started less than ${LOGIN_WAIT_MS / 1000} s ago`);
                 return;
             }

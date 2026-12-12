@@ -1157,6 +1157,15 @@ test('main exits 1 when no wallpaper program runs 20 s after the session start',
     assertTrue(/^wayland-air-raid-map: No supported wallpaper program runs\./.test(result.stderr), result.stderr);
 }));
 
+// A clock jump back makes the socket age negative: that is not a new session.
+test('main does not wait when the socket mtime is in the future', () => withRun(async ({dir}) => {
+    const env = mainEnv(dir, null);
+    setMtime(env.SWAYSOCK, Math.floor(Date.now() / 1000) + 3600);
+    const result = await runMainWithoutPrograms(dir, env);
+    assertEqual(result.status, 1);
+    assertTrue(/^wayland-air-raid-map: No supported wallpaper program runs\./.test(result.stderr), result.stderr);
+}));
+
 test('main exits 1 when the compositor socket variable is missing', () => withRun(async ({dir}) => {
     const env = {...mainEnv(dir, null), SWAYSOCK: null, HYPRLAND_INSTANCE_SIGNATURE: 'abc', XDG_RUNTIME_DIR: null};
     const result = await runMain(env);
