@@ -30,7 +30,7 @@ real_gjs=$(command -v gjs) || { echo "1..0 # skip: gjs is not installed"; exit 0
 # The basic tools, without gjs and without the session commands.
 sys="$tmp/sys"; mkdir -p "$sys"
 for tool in bash sh cat sed awk grep cp mv rm mkdir dirname basename readlink chmod mktemp \
-    tr touch head tail id ls env printf test cmp sort wc date; do
+    tr touch head tail id ls env printf test cmp sort wc date flock; do
     path=$(command -v "$tool") || continue
     [[ $path == /* ]] && ln -s "$path" "$sys/$tool"
 done
@@ -107,6 +107,11 @@ chmod +x "$fakes/gjs" "$fakes/systemctl"
 # The fakes without gjs.
 nogjs="$tmp/nogjs"; mkdir -p "$nogjs"
 cp "$fakes/systemctl" "$nogjs/"
+# The basic tools without flock.
+noflock="$tmp/noflock"; mkdir -p "$noflock"
+for tool in "$sys"/*; do
+    [ "${tool##*/}" = flock ] || ln -s "$(readlink "$tool")" "$noflock/${tool##*/}"
+done
 
 # The marker line of one addition: the base text, the UTC time and 4 hex characters.
 MARKER_RE='^# added by wayland-air-raid-map [0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$'
@@ -249,6 +254,17 @@ Use awww instead:
     hyprctl dispatch exec awww-daemon
 4. Run ./install.sh again.' "$err"
 
+# Hyprland with hyprland.lua: hyprctl dispatch takes Lua there, so hyprctl eval starts
+# awww-daemon.
+new_case swaybg-hyprland-lua
+rm "$c/detect.json"
+echo 'wayland-air-raid-map: swaybg is not supported: it cannot change the picture without a restart. Use awww instead. Run ./install.sh for the steps.' > "$c/detect.err"
+printf '%s\n' "{\"compositor\":\"hyprland\",\"needed\":true,\"file\":\"$c/home/.config/hypr/hyprland.lua\",\"marker\":\"-- added by wayland-air-raid-map\",\"line\":\"hl.on(\\\"hyprland.start\\\", function() hl.exec_cmd(\\\"awww-daemon\\\") end)\",\"present\":false}" > "$c/startline-for.json"
+run_install
+check 'swaybg, hyprland.lua: hyprctl eval starts awww-daemon' "3. Stop swaybg and start awww-daemon now:
+    pkill -x swaybg
+    hyprctl eval 'hl.exec_cmd(\"awww-daemon\")'" "$(grep -A2 '^3\. ' "$c/err")"
+
 for bad in 'not json' '{"compositor":"sway"}'; do
     new_case "swaybg-bad-result-$((++bad_n))"
     rm "$c/detect.json"
@@ -336,12 +352,17 @@ new_case second-install
 run_install
 echo '{"backend":"awww","outputs":{"eDP-1":"/run/map.png"}}' > "$c/save.json"
 : > "$app/marker"
+: > "$c/log"
 run_install
 check 'second install: status' 0 "$code"
 check 'second install keeps the first saved wallpaper' '{"backend":"awww","outputs":{"eDP-1":"/p/first.png"}}' \
     "$(cat "$state/saved-wallpaper.json")"
 check_true 'second install replaces the program' test ! -e "$app/marker"
 check_true 'second install stops the old service' grep -qx 'systemctl --user stop wayland-air-raid-map.service' "$c/log"
+check 'second install stops the service, then the failure unit, then builds and swaps the program' \
+    'systemctl --user stop wayland-air-raid-map.service
+systemctl --user stop wayland-air-raid-map-failed.service
+banner' "$(grep -E 'stop wayland-air-raid-map(-failed)?\.service$|banner\.js' "$c/log" | sed 's/^gjs .*banner\.js.*/banner/')"
 
 new_case failed-update
 run_install
@@ -412,6 +433,32 @@ check_true 'a failed first install: no start-line record' test ! -e "$state/star
 check_true 'a failed first install: no config backup' test ! -e "$config.wayland-air-raid-map.bak"
 check_true 'a failed first install with a start line leaves no program' test ! -e "$app"
 check_true 'a failed first install with a start line: message' grep -qxF 'The install failed. Nothing is installed.' "$c/err"
+
+# A value that has a placeholder name in it: the values are not read again.
+new_case placeholder-in-path
+extra_env=(XDG_DATA_HOME="$c/home/@XDG_CACHE_HOME@")
+run_install
+check 'a path with a placeholder name: status' 0 "$code"
+check 'a path with a placeholder name: ExecStart keeps it' \
+    "ExecStart=$fakes/gjs -m $c/home/@XDG_CACHE_HOME@/wayland-air-raid-map/updater/main.js" \
+    "$(grep '^ExecStart=' "$units/wayland-air-raid-map.service")"
+check 'a path with a placeholder name: the failure unit keeps it' \
+    "ExecStart=/bin/sh $c/home/@XDG_CACHE_HOME@/wayland-air-raid-map/failed.sh $c/home/@XDG_CACHE_HOME@/wayland-air-raid-map/banner.png" \
+    "$(grep '^ExecStart=' "$units/wayland-air-raid-map-failed.service")"
+
+# A template placeholder that install.sh does not know stops the install.
+new_case unknown-placeholder
+mkdir -p "$c/src"
+cp -R "$root"/install.sh "$root"/start.sh.in "$root"/failed.sh "$root"/LICENSE "$root"/systemd \
+    "$root"/core "$root"/updater "$root"/compositors "$root"/backends "$c/src/"
+echo 'Environment="X=@NEW_VALUE@"' >> "$c/src/systemd/wayland-air-raid-map.service.in"
+code=0
+env -i PATH="$fakes:$sys" HOME="$c/home" FAKE="$c" AIR_RAID_MAP_OS_RELEASE="$c/os-release" \
+    XDG_RUNTIME_DIR="$c/run" SWAYSOCK="$c/sway.sock" \
+    "$sys/bash" "$c/src/install.sh" > "$c/out" 2> "$c/err" || code=$?
+check_true 'unknown placeholder: status not 0' test "$code" -ne 0
+check_true 'unknown placeholder: message' grep -qF 'wayland-air-raid-map.service is not replaced' "$c/err"
+check 'unknown placeholder: no unit is installed' '' "$(find "$units" -name 'wayland-air-raid-map*' 2>&1)"
 
 new_case at-in-path
 extra_env=(XDG_DATA_HOME="$c/d@AB@")
@@ -893,6 +940,34 @@ if [ "$(id -u)" -ne 0 ]; then
         grep -qxF 'The saved wallpaper is in ~/.local/state/wayland-air-raid-map/saved-wallpaper.json.' "$c/out"
     check 'keep fails: the rest of the state is gone' 'saved-wallpaper.json' "$(ls -A "$state")"
 fi
+
+# One install or uninstall at a time: a second one stops and changes nothing.
+new_case locked
+run_install
+: > "$app/marker"
+cp -R "$c/home" "$c/home-before"
+exec 8> "$state/.install.lock"
+flock -n 8
+: > "$c/log"
+run_install
+check 'locked: install status' 1 "$code"
+check_true 'locked: install message' grep -qxF 'wayland-air-raid-map: another install or uninstall is running' "$c/err"
+run_install --uninstall
+check 'locked: uninstall status' 1 "$code"
+check_true 'locked: uninstall message' grep -qxF 'wayland-air-raid-map: another install or uninstall is running' "$c/err"
+exec 8>&-
+check 'locked: nothing is changed' '' "$(diff -r "$c/home-before" "$c/home" 2>&1)"
+check 'locked: no systemctl change' '' "$(grep '^systemctl' "$c/log" | grep -vE 'show-environment|is-active')"
+run_install
+check 'unlocked: install status' 0 "$code"
+
+new_case no-flock
+run_with "$fakes:$noflock"
+check 'no flock: status' 1 "$code"
+check_true 'no flock: message' grep -qF 'flock is not installed' "$c/err"
+check_true 'no flock changes nothing' test ! -e "$c/home/.local"
+run_with "$fakes:$noflock" --uninstall
+check 'uninstall, no flock: status' 1 "$code"
 
 new_case uninstall-no-gjs
 run_install

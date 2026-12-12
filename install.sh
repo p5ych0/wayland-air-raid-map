@@ -77,7 +77,7 @@ show_path() {
 }
 
 # The value goes into a unit file. systemd splits ExecStart at spaces and expands
-# % and $, and sed gives \, & and | a meaning. Stop on these characters.
+# % and $. Stop on these characters, and on quotes, \, &, | and ;.
 check_unit_value() {
     case $1 in
         *[[:space:][:cntrl:]\"\'\\%\$\&\|\;]*)
@@ -86,8 +86,7 @@ check_unit_value() {
 }
 
 # The value goes into a quoted Environment= line. systemd ends the value at " and reads
-# \ as an escape, and sed gives & and | a meaning. Stop on these characters and on
-# control characters. A space is allowed. The caller writes % as %%.
+# \ as an escape. Stop on these characters, on & and |, and on control characters. A space is allowed. The caller writes % as %%.
 check_quoted_value() {
     case $1 in
         *[[:cntrl:]\"\\\&\|]*)
@@ -207,7 +206,12 @@ swaybg_steps() {
                 echo '    swaymsg exec awww-daemon' ;;
             hyprland)
                 echo '    pkill -x swaybg'
-                echo '    hyprctl dispatch exec awww-daemon' ;;
+                # With hyprland.lua, hyprctl dispatch takes a Lua expression.
+                if [ "$(config_format "$marker")" = Lua ]; then
+                    echo "    hyprctl eval 'hl.exec_cmd(\"awww-daemon\")'"
+                else
+                    echo '    hyprctl dispatch exec awww-daemon'
+                fi ;;
             *)
                 echo '    pkill -x swaybg'
                 echo '    niri msg action spawn -- awww-daemon' ;;
@@ -561,9 +565,13 @@ install_program() {
         timer_stopped=1
         systemctl --user stop "$TIMER"
     fi
-    # A run in progress is not active, so stopping the timer does not stop it.
+    # A run in progress is not active, so stopping the timer does not stop it. A run
+    # that fails while it stops queues the failure unit (OnFailure=): stop it in a later
+    # call, as uninstall_app does, so that it does not read the program during the swap
+    # or put its banner over the first new map.
     if [ -e "$UNITDIR/$APP.service" ]; then
         systemctl --user stop "$APP.service" || warn "cannot stop $APP.service"
+        systemctl --user stop "$APP-failed.service" || warn "cannot stop $APP-failed.service"
     fi
     # A swap that a SIGKILL or a power loss stopped leaves APPDIR absent and the only
     # complete program in OLD: move it back before the next line deletes it.
@@ -590,6 +598,32 @@ install_program() {
     mv -T "$NEW" "$APPDIR"
 }
 
+# render_unit <template>: the template with each @GJS@, @APPDIR@ and @XDG_CACHE_HOME@
+# replaced, in one pass: a value that has a placeholder name in it is not read again.
+# The placeholder check reads only the template text, not the values: it fails if the
+# template has a placeholder (@NAME@) that is not known.
+render_unit() {
+    V_GJS=$GJS V_APPDIR=$APPDIR V_XDG_CACHE_HOME=${CACHE_HOME//%/%%} awk '
+        BEGIN {
+            value["@GJS@"] = ENVIRON["V_GJS"]
+            value["@APPDIR@"] = ENVIRON["V_APPDIR"]
+            value["@XDG_CACHE_HOME@"] = ENVIRON["V_XDG_CACHE_HOME"]
+        }
+        {
+            out = ""
+            rest = $0
+            while (match(rest, /@(GJS|APPDIR|XDG_CACHE_HOME)@/)) {
+                text = substr(rest, 1, RSTART - 1)
+                if (text ~ /@[A-Z_]+@/) unknown = 1
+                out = out text value[substr(rest, RSTART, RLENGTH)]
+                rest = substr(rest, RSTART + RLENGTH)
+            }
+            if (rest ~ /@[A-Z_]+@/) unknown = 1
+            print out rest
+        }
+        END { exit unknown }' "$1"
+}
+
 # Step 7: render the units, put them in place, and enable the timer. All units are
 # rendered before the first one is replaced. In a unit file, %% is one %.
 install_units() {
@@ -597,11 +631,8 @@ install_units() {
     mkdir -p "$UNITDIR"
     for i in "${!UNIT_SOURCES[@]}"; do
         name=${UNITS[i]}
-        sed -e "s|@GJS@|$GJS|g" -e "s|@APPDIR@|$APPDIR|g" \
-            -e "s|@XDG_CACHE_HOME@|${CACHE_HOME//%/%%}|g" "$SOURCE/systemd/${UNIT_SOURCES[i]}" > "$UNITDIR/$name.new"
-        if grep -qE '@(GJS|APPDIR|XDG_CACHE_HOME)@' "$UNITDIR/$name.new"; then
+        render_unit "$SOURCE/systemd/${UNIT_SOURCES[i]}" > "$UNITDIR/$name.new" ||
             die "a value in $UNITDIR/$name is not replaced"
-        fi
     done
     mkdir -p "$OLD_UNITS"
     for name in "${UNITS[@]}"; do
@@ -671,6 +702,21 @@ import_session() {
     fi
 }
 
+# Step 2: flock (util-linux) serializes the installs and uninstalls of the user.
+require_flock() {
+    command -v flock > /dev/null ||
+        die "flock is not installed. Install the package util-linux, then run $0 again"
+}
+
+# One install or uninstall at a time: they share NEW, OLD and OLD_UNITS. The lock is
+# held on fd 9 until the script ends, after the EXIT trap. An uninstall deletes the
+# lock file with STATEDIR at its end.
+take_lock() {
+    mkdir -p "$STATEDIR"
+    exec 9> "$STATEDIR/.install.lock"
+    flock -n 9 || die "another install or uninstall is running"
+}
+
 install_app() {
     local add=$1 errors message
     # 1. to 4.: checks. A failure changes nothing.
@@ -678,6 +724,7 @@ install_app() {
     "$GJS" -m "$SOURCE/updater/check-deps.js" || die "install the missing packages, then run ./install.sh again"
     { command -v systemctl > /dev/null && systemctl --user show-environment > /dev/null; } ||
         die "no systemd user session: systemctl --user does not answer"
+    require_flock
     check_unit_value "$APPDIR"
     check_quoted_value "$CACHE_HOME"
     errors=$(mktemp)
@@ -697,6 +744,7 @@ install_app() {
     trap - EXIT
 
     # 5. to 9.
+    take_lock
     save_wallpaper
     adopt_left_pairs
     install_program
@@ -847,6 +895,8 @@ restore_wallpaper() {
 
 uninstall_app() {
     local unit unit_cache keep_saved=0
+    require_flock
+    take_lock
     # Stop the timer first: a run after the restore would set the map again.
     if [ -e "$UNITDIR/$TIMER" ]; then
         systemctl --user disable --now "$TIMER" || warn "cannot stop $TIMER"

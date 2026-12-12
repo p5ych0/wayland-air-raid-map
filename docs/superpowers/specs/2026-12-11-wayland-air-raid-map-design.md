@@ -302,7 +302,10 @@ Reload Sway, then run ./install.sh again.
 Note (install.sh, Task 10): the steps also start awww-daemon now, because
 `exec` lines run only at login. For Sway: `swaymsg reload`, then
 `swaymsg exec awww-daemon`. For Hyprland and niri: `pkill -x swaybg`, then
-`hyprctl dispatch exec awww-daemon` or `niri msg action spawn -- awww-daemon`.
+the start command. Hyprland with `hyprland.lua` (0.55 and newer):
+`hyprctl eval 'hl.exec_cmd("awww-daemon")'`, because `hyprctl dispatch` takes a
+Lua expression there. Hyprland with `hyprland.conf`:
+`hyprctl dispatch exec awww-daemon`. niri: `niri msg action spawn -- awww-daemon`.
 
 The script shows the line for the compositor and the config file of the user
 (section 4.2). It does not change the config. Before the update, the user
@@ -409,14 +412,18 @@ session.
 Install (`./install.sh`):
 
 1. Check the commands and libraries (the dependency check below).
-2. Check for a systemd user session.
+2. Check for a systemd user session and for `flock` (util-linux). Before the
+   first change, take the lock `~/.local/state/wayland-air-raid-map/.install.lock`
+   (`flock -n`): one install or uninstall at a time. Uninstall takes the same
+   lock.
 3. Find the compositor and the wallpaper program. If either is not
    supported, stop with a message.
 4. Save the current wallpaper:
    - awww: the output and file of each monitor, from `awww query`.
    - hyprpaper: `hyprctl hyprpaper listactive`.
 5. Copy the program to `~/.local/share/wayland-air-raid-map/`. Draw the
-   failure banner there.
+   failure banner there. Before the swap, stop the timer, the service and then
+   the failure unit.
 6. Copy the units to `~/.config/systemd/user/`. Enable the timer.
 7. Decide if the start line is necessary (section 5.8, steps 1, 2 and 4).
 8. Import the session variables into the systemd user manager, and record the
