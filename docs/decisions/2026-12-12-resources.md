@@ -1,0 +1,202 @@
+# Decision: the resource and leak checks
+
+Date: 2026-12-12. Plan Task 13. Spec section 7.4 (checks 1 to 5), and checks 1 to 4 of the GNOME spec, section 7.4.
+
+## Context
+
+Spec 7.4 asks for five checks:
+
+1. 1,000 runs against the fixture server, at 1920×1080 and at the size cap. Every run is below the limits, and the trend is flat.
+2. The file counts after run 10 and after run 1,000 are equal.
+3. No updater process stays after the runs.
+4. 24 hours of the real timer against NEPTUN. `MemoryPeak` of each run is flat, and each journal error has a known cause.
+5. The PSS and the CPU time of the wallpaper program every minute for 24 hours, against a 24-hour control run that sets a picture with the wallpaper program alone.
+   Pass: no growth beyond the control, and less than 1 % of one core on average.
+
+The limits of one run (global constraints): less than 1 s of CPU time; peak memory less than 120 MB at 1920×1080 and less than 200 MB at the size cap.
+
+hyprpaper is turned off (`2026-12-12-backend-update-method.md`).
+So the soak runs awww on Sway and awww on Hyprland. A short hyprpaper control is information only.
+
+## The tools
+
+All tools are in `tests/leak/`. They are copies of `gnome-air-raid-map` v0.1.1 `tests/leak/`, adapted.
+
+| File | What it does |
+|---|---|
+| `fetch-geometry.sh` | Downloads the NEPTUN boundaries and threats once into `tests/leak/.cache/` (git-ignored), and writes two alert files. |
+| `run-once.js` | The test entry of checks 1 to 3. One run of `runOnce` (updater/run.js) with a fake wallpaper program and `SWAYSOCK` set to a file that exists. The production code has no fake backend. |
+| `run-many.sh <runs> <display>` | Starts `run-once.js` many times against the fixture server, with its own XDG folders. It records the peak RSS and the CPU time of each run, the folders after run 10 and after the last run, the processes that stay, and the 1-minute load every 100 runs. |
+| `summarize.js` | Evaluates the output of `run-many.sh` (checks 1 to 3), and the soak folder (`--soak`, checks 4 and 5). |
+| `soak.sh <seconds>` | The 24-hour soak: one test machine for each role, watched until the samplers end. |
+| `soak-sampler.sh` | Runs in each test machine as a system service: samples, runs, control sets. |
+| `soak-report.sh [<folder>]` | The collector. It works while the soak runs and after the end. |
+
+`tests/wayland/scenarios/soak.sh` sets up one machine of the soak.
+`tests/unit/test-summarize.js` and `tests/unit/test-soak.js` test the evaluation, the watcher and the sampler with made-up data and fake commands.
+
+## Checks 1 to 3: results
+
+Host: Dell Precision 7560 laptop on AC power, Intel Core i7-11850H (8 cores, 16 threads, `performance` governor), 62 GB, Fedora 44, kernel 7.3.7, GJS 1.88.1.
+The host also ran the desktop (KDE Plasma) and the tools of other work. No test machine ran.
+
+Commands:
+
+```
+tests/leak/fetch-geometry.sh
+tests/leak/run-many.sh 1000 1920x1080@1 > tests/leak/out/leak-1080.txt
+tests/leak/run-many.sh 1000 7680x4320@2 > tests/leak/out/leak-cap.txt
+gjs -m tests/leak/summarize.js --peak-limit 122880 tests/leak/out/leak-1080.txt
+gjs -m tests/leak/summarize.js --peak-limit 204800 tests/leak/out/leak-cap.txt
+```
+
+Set 1 is the 1920×1080 set. Sets 2 and 3 are two sets at the size cap: `7680x4320@2` is 33.2 million pixels, so the layout scales it down to the cap of 16.6 million pixels.
+During set 2, the unit tests of this task also ran for some minutes. Set 3 ran with no other work of this task.
+
+| | Set 1: 1920×1080 | Set 2: cap | Set 3: cap |
+|---|---:|---:|---:|
+| Time (UTC) | 02:36 to 02:40 | 02:40 to 02:51 | 02:52 to 03:02 |
+| 1-minute load: 10 readings, one after each 100 runs (`# load` lines of the output file) | 1.03 to 2.00 | 1.89 to 3.02 | 1.62 to 2.84 |
+| 1-minute load: 63 readings, one every 10 s (`load-cap-2.txt`) | not recorded | not recorded | 1.53 to 2.92, median 2.13 |
+| Exit codes | 1,000 × 0 | 1,000 × 0 | 1,000 × 0 |
+| Peak RSS max (KB) | 77,240 | 134,572 | 134,452 |
+| Peak RSS mean (KB) | 74,114 | 131,020 | 131,021 |
+| Peak RSS limit (KB) | 122,880 | 204,800 | 204,800 |
+| Peak trend per 100 runs | -2.7 KB (-0.004 %) | -3.7 KB (-0.003 %) | +1.7 KB (+0.001 %) |
+| CPU median (s) | 0.21 | 0.55 | 0.55 |
+| CPU mean (s) | 0.226 | 0.610 | 0.607 |
+| CPU p95 (s) | not recorded | not recorded | 0.96 |
+| CPU max (s) | 0.39 | 1.08 | 1.03 |
+| Runs of 1 s or more | 0 | 34 | 34 |
+| Check 2: entries after run 10 and run 1,000 (all five folders) | equal | equal | equal |
+| Check 2: bytes of the runtime folder, run 10 and run 1,000 | 386,859 and 386,364 | 1,309,165 and 1,309,162 | 1,309,123 and 1,309,235 |
+| Check 3: updater processes after the runs | none | none | none |
+| `summarize.js` | 4 of 4 PASS | 3 PASS, 1 FAIL (CPU) | 3 PASS, 1 FAIL (CPU) |
+
+The bytes of the cache, state, data and config folders are the same after run 10 and run 1,000 in all sets.
+The runtime folder has `state.json` and one picture. Its bytes change by less than 1 %: the picture shows the time of the run.
+GLib also writes `runtime/dconf/user` (2 bytes) once. It does not grow.
+
+**Checks 2 and 3 pass. The memory part of check 1 passes. The CPU part of check 1 fails at the size cap: 34 of 1,000 runs (3.4 %) use 1 s or more of CPU time, at most 1.08 s.**
+
+### Why runs at the cap are slow
+
+The CPU times at the cap have two groups:
+
+- The main group: 0.5 to 0.7 s.
+- About 10 % of the runs: 0.85 to 1.08 s. In set 3, these 113 runs used 0.883 s of user time on average; the other runs used 0.511 s. The system time and the peak memory are almost the same in both groups.
+
+The slow runs come in pairs of consecutive runs, at a fixed rhythm: runs 21-22, 30-31, 55-56, 70-71, 79-80, 104-105, 119-120, 128-129, and so on.
+The rhythm repeats every 49 runs. A run takes 0.62 s of wall time, so the period is about 30 s.
+The host runs timers of other work at that rhythm (for example `xerox-office-monitor.timer`, every 20 to 30 s, and `printer-watchdog.timer`).
+80 runs pinned to one CPU (`taskset -c 6`) also had 3 runs of 0.9 s or more (max 1.02 s).
+The probable cause: a burst of other work on the host shares the core of the run (two threads on one core), or lowers its clock (the laptop CPU shares its turbo budget between all cores). The same work then takes more CPU time. This record does not prove which of the two.
+
+This is the case of the GNOME record `2026-10-24-cpu-budget.md`: "A run that uses more CPU time because other programs load the machine does not decide goal 5, but the record shows it."
+This host cannot be made quiet: it is the desktop of the owner.
+In the main group, the CPU time at the cap is at most 0.7 s.
+
+**Owner decision necessary:** accept the margin at the size cap on a loaded laptop, as the GNOME owner did on 2026-10-24, or ask for an optimization of the cap layout. The limit is not changed. The 1920×1080 runs pass with a max of 0.39 s.
+
+The output files are in `tests/leak/out/` (git-ignored): `leak-1080.txt`, `leak-cap-1.txt` (set 2), `leak-cap.txt` (set 3), `load-cap-2.txt` (the load of set 3), `leak-cap-pinned.txt`.
+
+## Checks 4 and 5: the soak
+
+`tests/leak/soak.sh 86400` starts one test machine for each role, one after the other, and watches them.
+Each machine runs the test session of `tests/wayland` (`run.sh <compositor> <backend> soak`) and then the sampler `tests/leak/soak-sampler.sh` as a system service.
+
+| Role | Machine | Time | What runs |
+|---|---|---|---|
+| `sway-updater` | Podman container, headless Sway | 24 h | The real `install.sh`; the real timer runs the updater every 30 s against NEPTUN. Label mode `updated` (the awww default). |
+| `sway-control` | Podman container, headless Sway | 24 h | No updater. `awww img` alone sets a picture as many times as `sway-updater` changed its picture. |
+| `hyprland-updater` | QEMU/KVM VM, Hyprland on virtio-gpu | 24 h | As `sway-updater`. |
+| `hyprland-control` | QEMU/KVM VM, Hyprland on virtio-gpu | 24 h | As `sway-control`, against `hyprland-updater`. |
+| `hyprpaper-control` | QEMU/KVM VM, Hyprland with hyprpaper | 2 h | `hyprctl hyprpaper wallpaper` alone, every 30 s, a new file name each time. Information only (hyprpaper issue #383). |
+
+Details:
+
+- **NEPTUN.** The updater roles remove the fixture override `AIR_RAID_MAP_API_BASE` before the install. This is normal product use: one poll every 30 s from each updater role.
+- **The control pictures.** Two 1920×1080 pictures of `tests/render-fixtures.js`, in turn. The arguments are those of the backend: `awww img -o OUT --resize crop --transition-type none FILE`, with one stable file name that a rename replaces, as the updater does.
+- **The same number of picture changes.** After each run, the sampler records the inode of each picture file of the updater. A new inode is a new picture. `soak.sh` counts these changes every 30 s and writes the number to the file `target` of the control machine. The control sets a picture while it has fewer sets than that number. The files of a VM come to the host every 5 minutes, so the Hyprland control is up to 5 minutes behind. `summarize.js` compares the two counts (see the rules below).
+  A 7-minute test run showed why a fixed period is wrong: the updater changed its picture 10 times in 13 runs (the NEPTUN data changed too), and a control with one set each minute made 7 sets.
+- **Samples.** Every 60 s: PSS, anonymous PSS, shmem PSS and RSS of the wallpaper program (`/proc/<pid>/smaps_rollup`), and its CPU time (`/proc/<pid>/stat`). In an updater role, a sample waits up to 5 s while a run is active, because a run maps the same libraries.
+- **Check 4 data.** Every run of the service and of the failure unit: result, status, run time, `MemoryPeak`, `MemorySwapPeak`, `CPUUsageNSec`; and the journal of the two units.
+- **Load.** `soak.sh` records the load of the host every 60 s (`host-load.tsv`); each sample has the load of its machine.
+- **VMs.** 3,072 MiB and 2 CPUs each.
+- **The machines run at the same time.** The host has 16 threads and 62 GB, so the two containers and the three VMs run together. The roles start about 30 s apart.
+
+The pass rules of check 5 (`summarize.js --soak`):
+
+- The wallpaper program runs with one PID in both roles for the whole soak.
+- **PSS, the plateau rule of the GNOME record `2026-10-25-shell-memory.md`:** after the warm-up (1 hour), the largest PSS in the second half minus the largest PSS in the first half, minus the same rise of the control, is at most 1 unit (8,100 KB: one 1920×1080 RGBA picture buffer). The spec says "no growth beyond the control". A tolerance is necessary, because the PSS moves in steps of one picture buffer: the awww-daemon of the Sway control mapped 3 buffers in its first sample and 2 buffers 7 minutes later (24,814 KB, then 16,707 KB). GNOME used 2 units for `gnome-shell`; 1 unit is stricter.
+- A linear leak of more than about 700 KB/h (8,100 KB in the 11.5 hours between the two halves) fails the plateau rule. An added PSS trend in the second half above 1 unit per day (337.5 KB/h) is a REVIEW line.
+- **CPU:** the wallpaper program of the updater role uses less than 1 % of one core on average. The added CPU against the control is printed.
+- **Picture changes (added in fix round 1):** the updater changes its picture at least 10 times per hour of the soak (mode A gives about 60); at most 1 % of the control sets fail; the good control sets are 90 % to 110 % of the picture changes of the updater. While the soak runs, the last rule gives REVIEW lines, not verdicts, because the Hyprland control can be 5 minutes behind.
+- **Check 4 (added in fix round 1):** a run with no `CPUUsageNSec` fails ("CPU data missing"), as a run with no `MemoryPeak` does; a missing or empty `journal.txt` fails ("journal missing").
+- **The hyprpaper information role:** its data problems (gaps, too few samples) are WARNING lines, not failures.
+- **The medians (added in fix round 2):** the plateau rule uses the largest PSS of each half, so one peak can hide a rise. An INFO line gives the median PSS of each half after the warm-up for the updater and the control. The final judgment compares these median rows too: a median rise of the updater above the rise of the control needs a cause, also when the rule passes.
+- **Exit status of `soak-report.sh`:** 0 the soak is over with no FAIL; 1 a FAIL line; 2 the soak runs (PENDING) with no FAIL; 3 `soak.sh` stopped with no `done` and no `aborted` file (the data is judged as final; 3 wins over 1), or the niri run did not run; 4 a usage or data error.
+- **Mode A gate:** if awww fails check 5, the awww backend changes to `labelMode: 'unchanged'` (mode B), with a unit test, and this record gets the reason.
+
+The commands:
+
+```
+# Start (detached; it survives the end of the terminal session; no host suspend):
+systemd-run --user --unit=wayland-air-raid-map-soak --collect \
+    systemd-inhibit --what=sleep:idle --who=wayland-air-raid-map-soak \
+    --why='wayland-air-raid-map soak' "$PWD/tests/leak/soak.sh" 86400
+# State:
+systemctl --user status wayland-air-raid-map-soak
+tail -n 5 tests/leak/out/soak-latest/soak.log
+# Results, at any time (PENDING lines while the soak runs):
+tests/leak/soak-report.sh
+```
+
+**Start:** 2026-12-12 03:22:33 UTC. All five roles started by 03:24:00 UTC.
+**End:** the samplers of the 24-hour roles end at about 2026-12-13 03:23:34 UTC; `soak.sh` then stops the machines and writes the file `done` (expected before 03:30 UTC). The hyprpaper control ends at about 2026-12-12 05:24 UTC.
+**Host at the start:** Dell Precision 7560, Intel i7-11850H (8 cores, 16 threads), 62 GB, Fedora 44; 28 GB available, swap full (7 of 7 GB). The host stays in normal desktop use.
+The load values of the soak, with their source:
+
+- `info.txt`, one reading when `soak.sh` started: 1-minute load 1.07, 5-minute load 1.99, 15-minute load 2.58.
+- `host-load.tsv`, one reading every 60 s: in the first 18 minutes (the five machines start in the first 2 minutes), 1-minute load 1.07 to 4.28, median 2.62.
+- `samples.tsv` of each role, one reading every 60 s: the load of the machine of the role, not of the host.
+
+The harness was tested before the start: unit tests (`tests/unit/test-soak.js`, `tests/unit/test-summarize.js`), and two short live runs of all roles (7 and 5 minutes). The second live run used the control mode that follows the updater: 6 picture changes and 6 sets on Sway; 6 changes and 5 sets on Hyprland (the copy delay of the VM).
+
+### Samples during a control set
+
+In the first 20 minutes of the soak, 3 samples of `hyprland-control` had 12,154 KB of shmem PSS more than the other samples (at 0, 301 and 603 s). The Hyprland control gets its target every 5 minutes (the copy of the VM files), and then sets some pictures, one each 5 s. A sample in that time sees the buffer of the new picture. A falling control then gave a false FAIL of the PSS rule (added rise 12,153 KB with a flat updater).
+Two fixes:
+
+- `summarize.js`: the rise of the control counts as 0 if it is negative. The control can only excuse a rise of the updater. This applies to the running soak.
+- `soak-sampler.sh`: a control sets no picture in the 10 s before a sample (`SOAK_SETTLE`). The running soak uses a copy of the old sampler, so this applies only to the next soak. In the running soak, the control samples can have these peaks; they are in both halves, so they do not hide a rise of the updater.
+
+### The CPU margin of check 4
+
+The margin of the check 4 CPU rule is small. In the first 13 runs of the 7-minute live test (Sway), the runs used 0.85 % of one core (the limit is 1 %): about 0.3 s of CPU time each 30 s. The first runs download the boundaries, so the 24-hour value can be lower. The host is loaded (see above), and the cap runs of check 1 show that load makes the same work use more CPU time. A FAIL of this rule must be compared with the host load at the same time.
+
+### After a SIGKILL of soak.sh
+
+A SIGKILL (or a host reboot) stops `soak.sh` with no clean-up: the machines continue, and there is no `done` and no `aborted` file. `soak-report.sh` then exits 3 ("the soak stopped without an end record"). Clean up by hand:
+
+1. Stop the containers: `podman ps --filter name=wayland-air-raid-map- --format '{{.Names}}' | xargs -r podman rm -f -t 5`.
+2. Stop the VMs: for each `<role>.machine` line `vm <port> <pid file> <disk>`, `kill "$(cat <pid file>)"`, then delete `<disk>` (`tests/wayland/.cache/vm/run-*.qcow2`).
+3. Delete `tests/leak/out/soak.lock`, and any `/tmp/wayland-air-raid-map-soak.*` copy of the script.
+
+### The 1-hour niri run
+
+Spec 7.4: "The other pairs get a 1-hour run." The niri/awww pair gets a 1-hour run with the real API and the real timer: the role `niri-updater` (an updater-only role, with no control), in its own output folder:
+
+```
+SOAK_OUT_DIR=tests/leak/out/niri tests/leak/soak.sh 3600 niri-updater
+```
+
+It starts after the hyprpaper information role ends, so the number of machines does not rise. A transient user timer starts it: `wayland-air-raid-map-soak-niri.timer`, at 2026-12-12 05:35 UTC; the run ends at about 06:37 UTC. A 3-minute live test of the role passed every rule except the MemoryPeak trend, which is not meaningful for 6 runs. It has the check 4 rules, and the PSS and CPU of awww-daemon with no control (INFO lines; REVIEW for 1 % of one core or more, or a PSS rise above 1 unit). `soak-report.sh` with no argument reports it after the 24-hour soak.
+
+The timer was made again at 03:55 UTC with `--collect` (CollectMode=inactive-or-failed) and the same start time; the command is in the header of `tests/leak/soak.sh`. If the niri folder does not exist after the timer elapsed, `soak-report.sh` prints "the niri 1-hour run did not run" and exits 3.
+
+PENDING.
+
+### Results
+
+PENDING. At the end, run `tests/leak/soak-report.sh` and put the verdicts here. If awww fails check 5, change the awww backend to mode B (see above).

@@ -466,12 +466,14 @@ OLD_UNITS=$STATEDIR/units-old
 # swapped_out: APPDIR is renamed to OLD. swapped_in: NEW is renamed to APPDIR.
 # units_changed: the units in UNITDIR are new; OLD_UNITS has the old ones.
 # installed: the install is complete.
+# COMPOSITOR: the compositor that "install-cli.js detect" found (hyprland, sway, niri).
 timer_stopped=0
 program_broken=0
 swapped_out=0
 swapped_in=0
 units_changed=0
 installed=0
+COMPOSITOR=
 
 # Puts the old units back, after a failed step 7. A unit that did not exist before
 # is removed. Fails if a unit cannot be put back.
@@ -570,12 +572,25 @@ recover_failed_install() {
     exit "$status"
 }
 
+# The physical sizes of the monitors ("<W>x<H> ..."), for the full-size banners. Without
+# them, failed.sh shows the small banner, and hyprpaper fills the rest with black.
+banner_sizes() {
+    local json sizes
+    if ! json=$(cli banner-sizes 2> /dev/null) || ! sizes=$(json_fields "$json" sizes 2> /dev/null) ||
+        [[ ! $sizes =~ ^[0-9x\ ]*$ ]]; then
+        warn "cannot read the monitor sizes; the failure banner uses one size"
+        return 0
+    fi
+    printf '%s\n' "$sizes"
+}
+
 # Step 6: build the program in NEW and swap it in with renames. Until the swap, the
 # old program is not changed, so a failed copy (for example a full disk) leaves the
 # old program working. A run that starts during the swap fails, so stop the timer and
 # a run in progress first; step 9 starts the timer again, or the EXIT trap does.
 install_program() {
     local item
+    local -a sizes
     trap recover_failed_install EXIT
     # Without these traps, bash runs the EXIT trap at once on SIGHUP or SIGTERM, with a
     # child still running and with status 0.
@@ -605,7 +620,13 @@ install_program() {
     done
     cp "$SOURCE/start.sh.in" "$NEW/start"
     chmod 755 "$NEW/start"
-    "$GJS" -m "$NEW/updater/banner.js" "$NEW/banner.png"
+    # hyprpaper has no fill color ("contain" fills with black), so failed.sh shows a
+    # banner of the full monitor size with "cover": draw one for each monitor size.
+    # hyprpaper runs only on Hyprland; awww has a fill color.
+    if [ "$COMPOSITOR" = hyprland ]; then
+        read -ra sizes <<< "$(banner_sizes)"
+    fi
+    "$GJS" -m "$NEW/updater/banner.js" "$NEW/banner.png" "${sizes[@]}"
     # From here the program in APPDIR is not complete until the units are written.
     program_broken=1
     if [ -e "$APPDIR" ] || [ -L "$APPDIR" ]; then
@@ -741,7 +762,7 @@ take_lock() {
 }
 
 install_app() {
-    local add=$1 errors message
+    local add=$1 errors message detected
     # 1. to 4.: checks. A failure changes nothing.
     require_gjs
     "$GJS" -m "$SOURCE/updater/check-deps.js" || die "install the missing packages, then run ./install.sh again"
@@ -754,7 +775,7 @@ install_app() {
     # The value now: the EXIT trap runs after the local variable is gone.
     # shellcheck disable=SC2064
     trap "rm -f -- $(printf '%q' "$errors")" EXIT
-    if ! cli detect > /dev/null 2> "$errors"; then
+    if ! detected=$(cli detect 2> "$errors"); then
         message=$(cat "$errors")
         case ${message#"$APP: "} in
             "$SWAYBG_PREFIX"*) swaybg_steps ;;
@@ -765,6 +786,7 @@ install_app() {
     fi
     rm -f "$errors"
     trap - EXIT
+    COMPOSITOR=$(json_fields "$detected" compositor 2> /dev/null) || COMPOSITOR=
 
     # 5. to 9.
     take_lock

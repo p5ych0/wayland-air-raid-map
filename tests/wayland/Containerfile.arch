@@ -1,0 +1,24 @@
+# Arch Linux with systemd as PID 1, headless Sway, niri, awww and grim, for
+# tests/wayland/run.sh (plan Tasks 11 and 12). niri runs nested in the headless Sway,
+# as a Wayland client (winit backend). Adapted from the systemd Containerfiles of
+# gnome-air-raid-map 0.1.1 (tests/gnome/Containerfile.*-systemd).
+# - gjs libsoup3 pango cairo: the updater (updater/deps.js, Arch family).
+# - gdk-pixbuf2: tests/lib/pixels.js reads the screenshots.
+# - waybar: the status bar check of the layouts scenario (spec 6).
+# - procps-ng: pgrep for failed.sh and the scenarios.
+# - setcap -r: the Arch sway binary has the file capability cap_sys_nice=ep. A
+#   rootless container cannot give it, so exec of sway fails with "Operation not
+#   permitted" (spike report, section A).
+# The test user "tester" has linger, so its user manager starts at boot.
+# /var/log/journal makes the journal persistent: only a persistent journal has one
+# file for each user, which "journalctl --user" reads.
+FROM docker.io/library/archlinux:latest
+RUN pacman -Syu --noconfirm --needed \
+      sway niri awww grim gjs libsoup3 pango cairo mesa gdk-pixbuf2 ttf-dejavu \
+      waybar procps-ng \
+    && rm -rf /var/cache/pacman/pkg/* \
+    && setcap -r /usr/bin/sway
+RUN useradd -m -u 2000 -s /bin/bash tester \
+    && mkdir -p /var/lib/systemd/linger /var/log/journal \
+    && touch /var/lib/systemd/linger/tester \
+    && systemctl set-default multi-user.target

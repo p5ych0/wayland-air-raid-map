@@ -5,7 +5,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {renderPicture} from '../core/render.js';
 import {acceptAlerts, acceptThreats, buildView, emptyFeed, failFeed, renderKey} from '../core/view.js';
-import {isMonitor, readMonitors} from '../compositors/index.js';
+import {isMonitor, readMonitors, socketLive} from '../compositors/index.js';
 import {budgetRunner, monotonicMs, RUN_BUDGET_MS} from './command.js';
 import {getJson} from './net.js';
 import {canonicalPath} from './paths.js';
@@ -62,7 +62,9 @@ function socketOf(compositor, env) {
     throw new Error(`No compositor socket: ${missing} is not set.`);
 }
 
-const socketGone = socket => !GLib.file_test(socket, GLib.FileTest.EXISTS);
+// The session ended when the compositor socket is gone: the file does not exist, or
+// nothing listens on it (spec 5.4, step 0). detectCompositor uses the same check.
+const socketGone = socket => !socketLive(socket);
 
 // The session ended when the compositor socket is gone (spec 5.4, step 0). Throws if
 // env gives no socket path.
