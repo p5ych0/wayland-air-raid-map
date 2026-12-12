@@ -398,7 +398,7 @@ run_install
 check 'banner sizes fail: status' 0 "$code"
 check 'banner sizes fail: only the small banner' 'banner.png' "$(cd "$app" && echo banner*)"
 check 'banner sizes fail: a warning' \
-    'wayland-air-raid-map: warning: cannot read the monitor sizes: the failure banner of hyprpaper gets a black border' \
+    'wayland-air-raid-map: warning: cannot read the monitor sizes; the failure banner uses one size' \
     "$(grep 'monitor sizes' "$c/err")"
 
 # The start line works from the next login: no compositor reload runs it.

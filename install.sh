@@ -578,7 +578,7 @@ banner_sizes() {
     local json sizes
     if ! json=$(cli banner-sizes 2> /dev/null) || ! sizes=$(json_fields "$json" sizes 2> /dev/null) ||
         [[ ! $sizes =~ ^[0-9x\ ]*$ ]]; then
-        warn "cannot read the monitor sizes: the failure banner of hyprpaper gets a black border"
+        warn "cannot read the monitor sizes; the failure banner uses one size"
         return 0
     fi
     printf '%s\n' "$sizes"
