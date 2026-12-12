@@ -309,6 +309,15 @@ the failure banner from the GNOME version, on the map background color. The
 banner says **НЕ ОНОВЛЮЄТЬСЯ** (not updating). The next good run puts the
 live map back.
 
+### Other desktops of the same user
+
+KDE Plasma and GNOME also start `graphical-session.target`, so the timer
+starts there too. The user manager then has no compositor variable
+(`HYPRLAND_INSTANCE_SIGNATURE`, `SWAYSOCK`, or `NIRI_SOCKET`). systemd skips
+each run: the updater does not start, nothing fails, and no banner shows.
+The journal gets one line for each skipped run:
+`Air raid map wallpaper update skipped, no trigger condition checks were met.`
+
 ### When the compositor exits
 
 The timer stops when your session ends. With `graphical-session.target`,
