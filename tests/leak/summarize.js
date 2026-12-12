@@ -40,7 +40,11 @@
 //   at least 90 % of the runs that 30 s steps allow (one run of slack); at least 90 % of
 //   the runs succeed (result "success" and status 0); MemoryPeak for
 //   every run; CPUUsageNSec for every run; the MemoryPeak trend is less than 1 % of the
-//   mean peak per 100 runs; the CPU time of all runs is less than 1 % of the time;
+//   mean peak per 100 runs (the trend is the common slope of a least-squares fit with one
+//   intercept for each kind of run: "drew", when the pictures differ from the run before
+//   as in the picture-change rule, and "did not draw"; with a kind of fewer than 2 runs,
+//   the single line of all runs; an INFO line gives the slope of each kind);
+//   the CPU time of all runs is less than 1 % of the time;
 //   journal.txt has lines. Each run that did not succeed is a REVIEW line: its cause
 //   must be known. REVIEW does not change the exit status.
 //   Check 5 (each pair; the samples of the wallpaper program, every 60 s, up to the
@@ -86,6 +90,31 @@ function slope(xs, ys) {
         den += (xs[i] - mx) ** 2;
     }
     return den > 0 ? num / den : 0;
+}
+
+// The least-squares slope of y over x with one intercept for each kind (kinds[i] is the
+// kind of point i) and one common slope. With a kind of fewer than 2 points, the slope
+// is the single line of all points. Returns {common, kinds: Map kind -> {count, slope}}.
+function kindSlope(xs, ys, kinds) {
+    const groups = new Map();
+    xs.forEach((x, i) => {
+        if (!groups.has(kinds[i])) groups.set(kinds[i], {xs: [], ys: []});
+        groups.get(kinds[i]).xs.push(x);
+        groups.get(kinds[i]).ys.push(ys[i]);
+    });
+    const each = new Map([...groups].map(([kind, g]) =>
+        [kind, {count: g.xs.length, slope: g.xs.length >= 2 ? slope(g.xs, g.ys) : NaN}]));
+    if (groups.size < 2 || [...groups.values()].some(g => g.xs.length < 2))
+        return {common: slope(xs, ys), kinds: each, single: true};
+    let num = 0, den = 0;
+    for (const g of groups.values()) {
+        const mx = mean(g.xs), my = mean(g.ys);
+        for (let i = 0; i < g.xs.length; i++) {
+            num += (g.xs[i] - mx) * (g.ys[i] - my);
+            den += (g.xs[i] - mx) ** 2;
+        }
+    }
+    return {common: den > 0 ? num / den : 0, kinds: each, single: false};
 }
 
 function maxBy(items, key) {
@@ -269,8 +298,15 @@ function runChecks(role, final) {
     const measured = runs.filter(r => typeof r.peak_bytes === 'number');
     const peaksMb = measured.map(r => r.peak_bytes / 1048576);
     const meanPeak = measured.length ? mean(peaksMb) : NaN;
-    const trend = measured.length >= 2 ? slope(measured.map((r, i) => i + 1), peaksMb) * 100 : NaN;
-    const perHour = measured.length >= 2 ? slope(measured.map(r => hours(r.start_epoch - starts[0])), peaksMb) : NaN;
+    // The peak has two levels: a run that draws a picture uses more memory than a run
+    // whose render key did not change. The mix of the two kinds follows the data, so the
+    // trend has one intercept for each kind and one common slope. The kind is the test
+    // of the picture-change rule (check 5): the pictures differ from the run before.
+    const drew = drewRuns(role.runs);
+    const kinds = measured.map(r => (drew.has(r) ? 'drew' : 'did not draw'));
+    const fit = measured.length >= 2 ? kindSlope(measured.map((r, i) => i + 1), peaksMb, kinds) : null;
+    const trend = fit ? fit.common * 100 : NaN;
+    const perHour = fit ? kindSlope(measured.map(r => hours(r.start_epoch - starts[0])), peaksMb, kinds).common : NaN;
     // A missing CPUUsageNSec ("[not set]" or empty) is not 0: the CPU data is missing.
     const timed = runs.filter(r => typeof r.cpu_ns === 'number');
     const cpuTotal = timed.reduce((a, r) => a + r.cpu_ns / 1e9, 0);
@@ -302,6 +338,17 @@ function runChecks(role, final) {
             `mean CPU ${fixed(mean(block.filter(r => typeof r.cpu_ns === 'number').map(r => r.cpu_ns / 1e9)), 3)} s`);
     print(`  peak trend: ${fixed(trend, 2)} MB per 100 runs (${fixed(trend / meanPeak * 100, 3)} % of the mean), ` +
         `${fixed(perHour, 3)} MB per hour`);
+    if (fit) {
+        const signed = value => (Number.isFinite(value) && value >= 0 ? '+' : '') + fixed(value, 2);
+        const kindText = kind => {
+            const k = fit.kinds.get(kind) ?? {count: 0, slope: NaN};
+            return `${kind} ${k.count} runs: ${signed(k.slope * 100)} MB per 100 runs`;
+        };
+        print(`INFO: ${role.name}: MemoryPeak trend of each kind: ${kindText('drew')}; ${kindText('did not draw')}; ` +
+            (fit.single
+                ? `a kind has fewer than 2 runs, so the trend is the single line of all runs: ${signed(trend)} MB per 100 runs`
+                : `common slope (one intercept for each kind) ${signed(trend)} MB per 100 runs`));
+    }
     print(`  CPU: total ${fixed(cpuTotal)} s in ${runTime} s (${fixed(cpuTotal / runTime * 100, 3)} % of one core); ` +
         `max one run ${fixed((Number(busiest.cpu_ns) || 0) / 1e9, 2)} s; longest run ${fixed(Number(longest.seconds), 2)} s`);
     const messages = new Map();
@@ -356,16 +403,22 @@ function runChecks(role, final) {
             'each needs a known cause (see journal.txt at the same time)');
 }
 
-// The picture changes of an updater role: a run after which the pictures (name:inode)
-// differ from the last run. The first run counts as a change.
-function pictureChanges(role, toEpoch) {
-    let last = null, changes = 0;
-    for (const r of role.runs.filter(r => r.unit === SERVICE && r.start_epoch <= toEpoch)) {
+// The runs of the service (rows of runs.tsv) after which the pictures (name:inode) differ
+// from the last run: the runs that drew a picture. The first run counts as a change.
+function drewRuns(rows) {
+    let last = null;
+    const drew = new Set();
+    for (const r of rows.filter(r => r.unit === SERVICE)) {
         const now = String(r.pictures ?? '');
-        if (now !== '' && now !== last) changes++;
+        if (now !== '' && now !== last) drew.add(r);
         if (now !== '') last = now;
     }
-    return changes;
+    return drew;
+}
+
+// The picture changes of an updater role, up to toEpoch.
+function pictureChanges(role, toEpoch) {
+    return [...drewRuns(role.runs)].filter(r => r.start_epoch <= toEpoch).length;
 }
 
 // The samples of the wallpaper program of one role, up to cut seconds after its start.
