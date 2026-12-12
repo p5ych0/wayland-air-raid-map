@@ -62,7 +62,36 @@ function socketOf(compositor, env) {
     throw new Error(`No compositor socket: ${missing} is not set.`);
 }
 
-const socketGone = socket => !GLib.file_test(socket, GLib.FileTest.EXISTS);
+// True if path is a Unix socket file that nothing listens on: a connect is refused.
+// After a crash (for example SIGKILL), the compositor does not delete its socket file.
+// The connect does not block: a full queue or another error means "not refused".
+function refused(path) {
+    const type = Gio.File.new_for_path(path).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null)
+        .get_attribute_uint32('unix::mode') & 0o170000;
+    if (type !== 0o140000) return false;
+    const socket = Gio.Socket.new(Gio.SocketFamily.UNIX, Gio.SocketType.STREAM, Gio.SocketProtocol.DEFAULT);
+    try {
+        socket.set_blocking(false);
+        socket.connect(Gio.UnixSocketAddress.new(path), null);
+        return false;
+    } catch (e) {
+        return e instanceof GLib.Error && e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CONNECTION_REFUSED);
+    } finally {
+        socket.close();
+    }
+}
+
+// The session ended when the compositor socket is gone: the file does not exist, or
+// nothing listens on it (spec 5.4, step 0).
+function socketGone(socket) {
+    if (!GLib.file_test(socket, GLib.FileTest.EXISTS)) return true;
+    try {
+        return refused(socket);
+    } catch (e) {
+        // The file went away during the check, or it cannot be read: decide by the file.
+        return !GLib.file_test(socket, GLib.FileTest.EXISTS);
+    }
+}
 
 // The session ended when the compositor socket is gone (spec 5.4, step 0). Throws if
 // env gives no socket path.

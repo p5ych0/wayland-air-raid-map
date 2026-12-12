@@ -13,7 +13,7 @@ import {project} from '../../core/mapdata.js';
 import {mapTransform, toScreen} from '../../core/render.js';
 import {createSession} from '../../updater/net.js';
 import {readJson} from '../../updater/store.js';
-import {runOnce} from '../../updater/run.js';
+import {runOnce, sessionEnded} from '../../updater/run.js';
 
 Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async');
 
@@ -292,6 +292,46 @@ test('missing socket ends the session', () => withRun(async ({server, paths, bac
     assertEqual(runner.calls.length, 0, 'a command after the session ended');
     assertEqual(backend.shows.length, 0);
     assertDeepEqual(runtimeFiles(paths), []);
+}));
+
+// A Unix socket file at path. listening: a server listens on it. Else the file stays
+// after the socket is closed, as after a compositor crash (SIGKILL): nothing accepts.
+function unixSocket(path, listening) {
+    const socket = Gio.Socket.new(Gio.SocketFamily.UNIX, Gio.SocketType.STREAM, Gio.SocketProtocol.DEFAULT);
+    socket.bind(Gio.UnixSocketAddress.new(path), true);
+    if (listening) {
+        socket.listen();
+        return socket;
+    }
+    socket.close();
+    return null;
+}
+
+test('a socket file that nothing listens on ends the session (the compositor crashed)', () =>
+    withRun(async ({server, dir, paths, backend, runner, once}) => {
+        const path = `${dir}/crashed.sock`;
+        unixSocket(path, false);
+        assertTrue(GLib.file_test(path, GLib.FileTest.EXISTS), 'the socket file stays');
+        const compositor = fakeCompositor(path);
+        assertEqual(sessionEnded(compositor, {}), true);
+        const result = await once({compositor});
+        assertDeepEqual(result, {sessionEnded: true, drew: false, shown: new Map(), warnings: []});
+        assertEqual(server.hits.size, 0, 'a request after the session ended');
+        assertEqual(runner.calls.length, 0, 'a command after the session ended');
+        assertEqual(backend.shows.length, 0);
+        assertDeepEqual(runtimeFiles(paths), []);
+    }));
+
+test('a socket that a compositor listens on is a running session', () => withRun(async ({dir, once}) => {
+    const path = `${dir}/live.sock`;
+    const listener = unixSocket(path, true);
+    try {
+        const compositor = fakeCompositor(path);
+        assertEqual(sessionEnded(compositor, {}), false);
+        assertEqual((await once({compositor})).sessionEnded, false);
+    } finally {
+        listener.close();
+    }
 }));
 
 test('no socket path is a run error that names the variable', () => withRun(async ({server, backend, once}) => {
