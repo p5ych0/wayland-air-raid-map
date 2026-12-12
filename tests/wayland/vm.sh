@@ -16,6 +16,8 @@
 # Variables:
 #   WAYLAND_TEST_VM_MEMORY  MiB of memory (default 4096)
 #   WAYLAND_TEST_VM_CPUS    CPUs (default 4)
+#   WAYLAND_TEST_VM_NAME    the QEMU name of the VM (default wayland-air-raid-map-test), so
+#                           that a test run and a soak VM are easy to tell apart
 #   WAYLAND_TEST_KEEP=1     keeps the VM after the run (its ssh port is printed)
 # Host needs: qemu-system-x86_64 with virtio-gpu-gl and egl-headless, qemu-img, /dev/kvm,
 # ssh, ssh-keygen, curl, sha256sum, and cloud-localds or genisoimage (or mkisofs).
@@ -27,6 +29,7 @@ VM_IMAGE_URL=https://geo.mirror.pkgbuild.com/images/v$VM_IMAGE_VERSION/Arch-Linu
 VM_IMAGE_SHA256=5f4797b16fa8a3eb8a0fcb1bb14ba779e5f229122a23c605715ad43a4d57f361
 VM_MEMORY=${WAYLAND_TEST_VM_MEMORY:-4096}
 VM_CPUS=${WAYLAND_TEST_VM_CPUS:-4}
+VM_NAME=${WAYLAND_TEST_VM_NAME:-wayland-air-raid-map-test}
 VM_PORT=
 VM_PIDFILE=
 
@@ -102,7 +105,7 @@ vm_boot() {
     VM_PORT=$(vm_free_port) || return 1
     VM_PIDFILE=$prefix.pid
     rm -f "$VM_PIDFILE"
-    args=(-name wayland-air-raid-map-test -enable-kvm -cpu host -m "$VM_MEMORY" -smp "$VM_CPUS"
+    args=(-name "$VM_NAME" -enable-kvm -cpu host -m "$VM_MEMORY" -smp "$VM_CPUS"
         -drive "file=$disk,if=virtio,format=qcow2"
         -vga none -device virtio-gpu-gl-pci -display egl-headless
         -nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$VM_PORT-:22"
