@@ -231,24 +231,8 @@ own_folders() {
 shows_own_picture() {
     local folders=()
     mapfile -t folders < <(own_folders)
-    "$GJS" -c '
-        const {Gio} = imports.gi;
-        const [path, ...folders] = ARGV;
-        let saved;
-        try {
-            saved = JSON.parse(new TextDecoder().decode(Gio.File.new_for_path(path).load_contents(null)[1]));
-        } catch (e) {
-            imports.system.exit(2);
-        }
-        const outputs = saved !== null && typeof saved === "object" ? saved.outputs ?? {} : {};
-        const ours = Object.values(outputs).filter(value => typeof value === "string").some(value => {
-            const file = Gio.File.new_for_path(value);
-            return folders.some(folder => {
-                const dir = Gio.File.new_for_path(folder);
-                return file.equal(dir) || file.has_prefix(dir);
-            });
-        });
-        imports.system.exit(ours ? 10 : 11);' "$1" "${folders[@]}"
+    # updater/own-picture.js resolves symbolic links on both sides (canonicalPath).
+    "$GJS" -m "$SOURCE/updater/own-picture.js" "$1" "${folders[@]}"
 }
 
 # Step 5: save the current wallpaper. A saved file is never replaced: after a second
@@ -317,55 +301,43 @@ adopt_left_pairs() {
     rm -f -- "$START_LEFT"
 }
 
-# ends_with_return <file.lua>: a return statement appears outside the comments, at any
-# indentation. Without a parser, any return can be the final statement of the chunk,
-# and a line after it is a syntax error. A false match only prints the line. Strings
-# are not parsed: a -- inside a string can hide a return after it on that line.
-ends_with_return() {
-    awk '
-        { text = text $0 "\n" }
-        END {
-            # Remove each block comment --[[ ]], --[=[ ]=], ...; keep its newlines.
-            out = ""
-            while (match(text, /--\[=*\[/) > 0) {
-                closer = "]" substr(text, RSTART + 3, RLENGTH - 4) "]"
-                rest = substr(text, RSTART + RLENGTH)
-                stop = index(rest, closer)
-                out = out substr(text, 1, RSTART - 1)
-                if (stop == 0) { text = ""; break }
-                comment = substr(rest, 1, stop - 1)
-                gsub(/[^\n]/, "", comment)
-                out = out comment
-                text = substr(rest, stop + length(closer))
-            }
-            n = split(out text, lines, "\n")
-            for (i = 1; i <= n; i++) {
-                sub(/--.*/, "", lines[i])
-                if (lines[i] ~ /(^|[;[:space:]])return([^A-Za-z0-9_]|$)/) exit 0
-            }
-            exit 1
-        }' "$1"
+# config_format <marker>: Lua or KDL for a config that --add-start-line does not edit,
+# from the comment syntax of its marker; nothing for a line-based config.
+config_format() {
+    case $1 in
+        --*) echo Lua ;;
+        //*) echo KDL ;;
+    esac
 }
 
-# add_start_line <file> <marker> <line>: backs up the config and appends the marker
-# and the line.
+# A unique id for one addition: the UTC time and 4 random hex characters.
+addition_id() {
+    printf '%s-%04x\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$(( (RANDOM << 1 ^ RANDOM) & 0xffff ))"
+}
+
+# add_start_line <file> <marker> <line>: backs up the config and appends the marker,
+# made unique with addition_id, and the line. It edits only the line-based configs
+# (Sway, hyprland.conf): an append there is safe without a parser. For a Lua or KDL
+# config it prints the lines.
 # A missing config is not created: the compositor would then read only this line and
 # lose its default config (for Sway, /etc/sway/config with all key bindings).
 add_start_line() {
-    local file=$1 marker=$2 line=$3 backup newline
+    local file=$1 marker=$2 line=$3 backup newline format
     [[ $file == /* ]] || { warn "the config path is not absolute: $file"; return 1; }
+    format=$(config_format "$marker")
+    if [ -n "$format" ]; then
+        echo "Add these lines to $(show_path "$file") at the top level (outside any function, block or comment). --add-start-line does not edit $format files."
+        echo "    $marker"
+        echo "    $line"
+        return 0
+    fi
     if [ ! -f "$file" ]; then
         echo "$(show_path "$file") does not exist, so the script did not add the start line."
         echo "Copy the default config of your compositor there, then add this line:"
         echo "    $line"
         return 0
     fi
-    # In Lua, a line after the final return statement is a syntax error.
-    if [[ $file == *.lua ]] && ends_with_return "$file"; then
-        echo "The start line is not added: add it before the final return statement in $(show_path "$file"):"
-        echo "    $line"
-        return 0
-    fi
+    marker="$marker $(addition_id)"
     backup=$(backup_path "$file")
     cp -- "$file" "$backup" || { warn "cannot write the backup $backup"; return 1; }
     # A last line without a newline stays a line of its own.
@@ -419,8 +391,8 @@ start_line() {
 
 # The new program is built in NEW, next to APPDIR, and then renamed to APPDIR: the
 # old program stays complete until the new one is complete. OLD holds the old
-# program, and OLD_UNITS a copy of the old units, until the new units are in place
-# and enabled. If a step fails before that, the EXIT trap puts both back.
+# program, and OLD_UNITS a copy of the old units, until the timer runs with the new
+# units. If a step fails before that, the EXIT trap puts both back.
 NEW=$APPDIR.new
 OLD=$APPDIR.old
 OLD_UNITS=$STATEDIR/units-old
@@ -579,9 +551,14 @@ install_units() {
     done
     systemctl --user daemon-reload
     systemctl --user enable "$TIMER"
-    # The new program and units are complete. Clear the flags first: a signal or a
-    # failure in the rm below must not make the EXIT trap remove the new install.
-    swapped_out=0 swapped_in=0 units_changed=0 program_broken=0
+}
+
+# After the timer started: the install is complete. Clear the flags first: a signal or
+# a failure in the rm below must not make the EXIT trap remove the new install. A
+# backup that cannot be deleted is only a warning.
+finish_install() {
+    timer_stopped=0 swapped_out=0 swapped_in=0 units_changed=0 program_broken=0
+    installed=1
     rm -rf -- "$OLD" 2> /dev/null || warn "cannot delete $OLD: delete it by hand"
     rm -rf -- "$OLD_UNITS" 2> /dev/null || warn "cannot delete $OLD_UNITS: delete it by hand"
 }
@@ -649,9 +626,10 @@ install_app() {
     install_units
     start_line "$add" || warn "the start line step failed"
     import_session
+    # The old program and units stay until the timer starts: if it does not, the EXIT
+    # trap puts them back.
     systemctl --user start "$TIMER"
-    timer_stopped=0
-    installed=1
+    finish_install
     echo "$APP: installed. The wallpaper shows the map within a few seconds."
     echo "$APP: to uninstall, run: ./install.sh --uninstall"
 }
@@ -690,8 +668,10 @@ remove_start_line() {
     fi
     MARKER=$marker LINE=$line awk '
         BEGIN { marker = ENVIRON["MARKER"]; line = ENVIRON["LINE"] }
-        { lines[NR] = $0 }
+        { lines[NR] = $0; if ($0 == marker) markers++ }
         END {
+            # The marker is unique to one addition: a copy makes the match ambiguous.
+            if (markers > 1) exit 4
             for (i = 1; i < NR; i++)
                 if (lines[i] == marker && lines[i + 1] == line) { skip = i; break }
             if (!skip) exit 3
@@ -704,6 +684,10 @@ remove_start_line() {
             rm -f -- "$temporary"
             warn "the start line that the install added is not found in $file: the file is not changed"
             return 3 ;;
+        4)
+            rm -f -- "$temporary"
+            warn "the marker line of the start line is more than once in $file: the file is not changed. Remove the start line by hand"
+            return 1 ;;
         *)
             rm -f -- "$temporary"
             warn "cannot write $file: the new text cannot be written (status $status). The start line is not removed"

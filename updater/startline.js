@@ -40,9 +40,26 @@ const lineTest = regex => line => regex.test(line);
 // Block comments are removed before the lines are read; their newlines stay. Strings
 // are not parsed: a false "not present" costs only a second start line.
 const LUA_BLOCK = /--\[(=*)\[[\s\S]*?\]\1\]/g;
-const KDL_BLOCK = /\/\*[\s\S]*?\*\//g;
 const keepNewlines = comment => comment.replace(/[^\n]/g, '');
 const stripBlocks = regex => text => text.replace(regex, keepNewlines);
+// KDL block comments nest: count the depth. A comment that is not closed runs to the end.
+function stripKdlBlocks(text) {
+    let out = '';
+    let depth = 0;
+    for (let i = 0; i < text.length; i++) {
+        const pair = text.slice(i, i + 2);
+        if (pair === '/*') {
+            depth++;
+            i++;
+        } else if (depth > 0 && pair === '*/') {
+            depth--;
+            i++;
+        } else if (depth === 0 || text[i] === '\n') {
+            out += text[i];
+        }
+    }
+    return out;
+}
 const noStrip = text => text;
 
 // The comment line that install.sh --add-start-line writes above the line, in the
@@ -93,7 +110,7 @@ export function startTarget({compositor, hyprlandVersion = null, home, cmd, conf
     case 'sway':
         return {file: `${configHome}/sway/config`, matches: lineTest(swayStart(shellForms(cmd))), strip: noStrip, marker: MARKER.hash, line: `exec ${inShell(cmd)}`};
     case 'niri':
-        return {file: niriConfig || `${configHome}/niri/config.kdl`, matches: lineTest(kdlStart([inString(cmd)], shellFormsInString(cmd))), strip: stripBlocks(KDL_BLOCK), marker: MARKER.kdl, line: `spawn-at-startup "${inString(cmd)}"`};
+        return {file: niriConfig || `${configHome}/niri/config.kdl`, matches: lineTest(kdlStart([inString(cmd)], shellFormsInString(cmd))), strip: stripKdlBlocks, marker: MARKER.kdl, line: `spawn-at-startup "${inString(cmd)}"`};
     default:
         throw new Error(`Unknown compositor: ${compositor}`);
     }

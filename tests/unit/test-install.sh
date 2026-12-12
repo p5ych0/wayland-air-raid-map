@@ -30,7 +30,7 @@ real_gjs=$(command -v gjs) || { echo "1..0 # skip: gjs is not installed"; exit 0
 # The basic tools, without gjs and without the session commands.
 sys="$tmp/sys"; mkdir -p "$sys"
 for tool in bash sh cat sed awk grep cp mv rm mkdir dirname basename readlink chmod mktemp \
-    tr touch head tail id ls env printf test cmp sort wc; do
+    tr touch head tail id ls env printf test cmp sort wc date; do
     path=$(command -v "$tool") || continue
     [[ $path == /* ]] && ln -s "$path" "$sys/$tool"
 done
@@ -46,6 +46,7 @@ if [ "\$1" = -c ]; then exec "$real_gjs" "\$@"; fi
 [ "\$1" = -m ] || exit 9
 case \$2 in
     */updater/check-deps.js) exit 0 ;;
+    */updater/own-picture.js) exec "$real_gjs" "\$@" ;;
     */updater/banner.js) : > "\$3"; exit 0 ;;
     */updater/install-cli.js) ;;
     *) exit 9 ;;
@@ -80,6 +81,7 @@ case " $* " in
     *" is-active --quiet wayland-air-raid-map.timer "*) [ -e "$FAKE/timer.active" ] ;;
     *" is-active "*) exit 3 ;;
     *" daemon-reload "*) [ ! -e "$FAKE/reload.fail" ] ;;
+    *" start wayland-air-raid-map.timer "*) [ ! -e "$FAKE/start.fail" ] ;;
     *" show-environment "*) [ ! -e "$FAKE/no-systemd" ] ;;
     *) exit 0 ;;
 esac
@@ -88,6 +90,11 @@ chmod +x "$fakes/gjs" "$fakes/systemctl"
 # The fakes without gjs.
 nogjs="$tmp/nogjs"; mkdir -p "$nogjs"
 cp "$fakes/systemctl" "$nogjs/"
+
+# The marker line of one addition: the base text, the UTC time and 4 hex characters.
+MARKER_RE='^# added by wayland-air-raid-map [0-9]{8}T[0-9]{6}Z-[0-9a-f]{4}$'
+# added_marker: the unique marker line in $config.
+added_marker() { grep -E "$MARKER_RE" "$config"; }
 
 # new_case <name>: a fresh HOME and XDG folders in $c, and a Sway session with awww.
 new_case() {
@@ -343,6 +350,21 @@ if [ "$(id -u)" -ne 0 ]; then
     check_true 'old program not deleted: the units stay' test -f "$units/wayland-air-raid-map.service"
 fi
 
+# The timer does not start at the end: the old program and units come back.
+new_case failed-timer-start
+run_install
+for unit in "$units"/wayland-air-raid-map*; do echo '# old unit' >> "$unit"; done
+cp -R "$units" "$c/units-before"
+: > "$app/marker"
+: > "$c/start.fail"
+: > "$c/timer.active"
+run_install
+check_true 'a failed timer start: status not 0' test "$code" -ne 0
+check_true 'a failed timer start restores the old program' test -e "$app/marker"
+check 'a failed timer start restores the old units' '' "$(diff -r "$c/units-before" "$units" 2>&1)"
+check_true 'a failed timer start leaves no old program' test ! -e "$app.old"
+check 'a failed timer start leaves no unit copies' '' "$(find "$state" "$units" -name '*old*' -o -name '*.new' 2>&1)"
+
 new_case failed-first-install
 : > "$c/reload.fail"
 run_install
@@ -365,11 +387,13 @@ line=$(cat "$c/startline.line")
 run_install --add-start-line
 check 'add-start-line: status' 0 "$code"
 check 'add-start-line writes the backup' '' "$(cmp "$c/original" "$config.wayland-air-raid-map.bak" 2>&1)"
-check 'add-start-line appends the comment and the line' "$(cat "$c/original")
-# added by wayland-air-raid-map
+marker=$(added_marker)
+check 'add-start-line appends a unique marker and the line' "$(cat "$c/original")
+$marker
 $line" "$(cat "$config")"
-check 'add-start-line records the file, the marker and the line' "$config
-# added by wayland-air-raid-map
+check_true 'add-start-line: the marker has the time and an id' test -n "$marker"
+check 'add-start-line records the file, the exact marker and the line' "$config
+$marker
 $line" "$(cat "$state/start-line")"
 check_true 'add-start-line prints the file' grep -qF '~/.config/sway/config' "$c/out"
 check_true 'add-start-line prints the backup' grep -qF '~/.config/sway/config.wayland-air-raid-map.bak' "$c/out"
@@ -380,97 +404,43 @@ check_true 'add-start-line: no second backup' test ! -e "$config.wayland-air-rai
 check_true 'add-start-line: present line is reported' grep -q 'already in ~/.config/sway/config' "$c/out"
 check 'add-start-line: the record does not grow' 3 "$(wc -l < "$state/start-line")"
 
-# Lua and KDL do not read # as a comment: the marker uses -- and //.
+# --add-start-line edits only the line-based configs (Sway, hyprland.conf). A Lua or KDL
+# config is never edited: the marker and the line are printed. The Lua config has a
+# final return after a "--" in a string, which a comment stripper would miss.
 for format in lua kdl; do
-    new_case "marker-$format"
+    new_case "no-edit-$format"
     case $format in
         lua)
             config="$c/home/.config/hypr/hyprland.lua"
+            show='~/.config/hypr/hyprland.lua'
+            name=Lua
             marker='-- added by wayland-air-raid-map'
             line="hl.on(\"hyprland.start\", function() hl.exec_cmd(\"$app/start\") end)"
-            first='hl.config({general = {gaps_in = 5}})' ;;
+            text='local label = "--"; return {}' ;;
         kdl)
             config="$c/home/.config/niri/config.kdl"
+            show='~/.config/niri/config.kdl'
+            name=KDL
             marker='// added by wayland-air-raid-map'
             line="spawn-at-startup \"$app/start\""
-            first='input { keyboard { xkb { layout "us"; } } }' ;;
+            text='input { keyboard { xkb { layout "us"; } } }' ;;
     esac
     mkdir -p "$(dirname "$config")"
-    echo "$first" > "$config"
+    echo "$text" > "$config"
+    cp "$config" "$c/original"
     printf '%s' "$config" > "$c/startline.file"
     printf '%s' "$line" > "$c/startline.line"
     printf '%s' "$marker" > "$c/startline.marker"
     run_install --add-start-line
-    check "$format: the marker is a $format comment" "$first
-$marker
-$line" "$(cat "$config")"
-    check "$format: the record has the marker" "$config
-$marker
-$line" "$(cat "$state/start-line")"
-    run_install --uninstall
-    check "$format: uninstall removes both lines" "$first" "$(cat "$config")"
+    check "$format: status" 0 "$code"
+    check "a $format config is never edited by --add-start-line" "$(cat "$c/original")" "$(cat "$config")"
+    check "$format: the lines are printed" "Add these lines to $show at the top level (outside any function, block or comment). --add-start-line does not edit $name files.
+    $marker
+    $line" "$(grep -A2 '^Add these lines' "$c/out")"
+    check_true "$format: no record" test ! -e "$state/start-line"
+    check_true "$format: no backup" test ! -e "$config.wayland-air-raid-map.bak"
+    check_true "$format: the timer starts" grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
 done
-config="$c/home/.config/sway/config"
-
-# A Lua config that ends with a return statement: a line after it is a syntax error.
-new_case lua-return
-config="$c/home/.config/hypr/hyprland.lua"
-line="hl.on(\"hyprland.start\", function() hl.exec_cmd(\"$app/start\") end)"
-mkdir -p "$(dirname "$config")"
-printf 'local M = {}\nreturn M\n-- the end\n\n' > "$config"
-cp "$config" "$c/original"
-printf '%s' "$config" > "$c/startline.file"
-printf '%s' "$line" > "$c/startline.line"
-printf '%s' '-- added by wayland-air-raid-map' > "$c/startline.marker"
-run_install --add-start-line
-check 'lua with a final return: status' 0 "$code"
-check 'lua with a final return: the file is not changed' "$(cat "$c/original")" "$(cat "$config")"
-check_true 'lua with a final return: the message' \
-    grep -qF 'add it before the final return statement in ~/.config/hypr/hyprland.lua' "$c/out"
-check_true 'lua with a final return: the line is printed' grep -qxF "    $line" "$c/out"
-check_true 'lua with a final return: no record' test ! -e "$state/start-line"
-check_true 'lua with a final return: no backup' test ! -e "$config.wayland-air-raid-map.bak"
-check_true 'lua with a final return: the timer starts' grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
-
-# lua_case <name> <config text>: an install with --add-start-line on that hyprland.lua.
-lua_case() {
-    new_case "$1"
-    config="$c/home/.config/hypr/hyprland.lua"
-    line="hl.on(\"hyprland.start\", function() hl.exec_cmd(\"$app/start\") end)"
-    mkdir -p "$(dirname "$config")"
-    printf '%s' "$2" > "$config"
-    cp "$config" "$c/original"
-    printf '%s' "$config" > "$c/startline.file"
-    printf '%s' "$line" > "$c/startline.line"
-    printf '%s' '-- added by wayland-air-raid-map' > "$c/startline.marker"
-    run_install --add-start-line
-}
-lua_case lua-multiline-return $'local gaps = 5\nreturn {\n    general = {gaps_in = gaps},\n}\n'
-check 'lua with a multiline final return: the file is not changed' "$(cat "$c/original")" "$(cat "$config")"
-check_true 'lua with a multiline final return: the message' \
-    grep -qF 'add it before the final return statement in ~/.config/hypr/hyprland.lua' "$c/out"
-# Without a parser, an indented return can be the final return of the chunk. So any
-# return outside comments declines the append; a false decline only prints the line.
-lua_case lua-function-return $'local function gaps()\n    return 5\nend\nhl.config({general = {gaps_in = gaps()}})\n'
-check 'lua with a return in a helper function: no append (the scope is not parsed)' "$(cat "$c/original")" "$(cat "$config")"
-lua_case lua-indented-final-return $'local M = {}\n    return M\n'
-check 'lua with an indented final return: no append' "$(cat "$c/original")" "$(cat "$config")"
-lua_case lua-return-after-semicolon $'local x = 1; return x\n'
-check 'lua with a return after a semicolon: no append' "$(cat "$c/original")" "$(cat "$config")"
-lua_case lua-return-after-semicolon-no-space $'local x = 1;return x\n'
-check 'lua with a return right after a semicolon: no append' "$(cat "$c/original")" "$(cat "$config")"
-lua_case lua-line-comment-return $'-- return {}\nhl.config({general = {gaps_in = 5}})  -- return later\n'
-check 'lua with a return only in -- comments: the line is added' "$(cat "$c/original")
--- added by wayland-air-raid-map
-$line" "$(cat "$config")"
-lua_case lua-no-return $'hl.config({general = {gaps_in = 5}})\nlocal returned = 1\n'
-check 'lua with no return: the line is added' "$(cat "$c/original")
--- added by wayland-air-raid-map
-$line" "$(cat "$config")"
-lua_case lua-comment-return $'--[[\nreturn {}\n]]\nhl.config({general = {gaps_in = 5}})\n'
-check 'lua with a return in a block comment: the line is added' "$(cat "$c/original")
--- added by wayland-air-raid-map
-$line" "$(cat "$config")"
 config="$c/home/.config/sway/config"
 
 new_case backup-kept
@@ -485,8 +455,8 @@ new_case no-newline
 mkdir -p "$(dirname "$config")"
 printf 'last line without newline' > "$config"
 run_install --add-start-line
-check 'a last line without a newline stays a line' 'last line without newline
-# added by wayland-air-raid-map' "$(head -n 2 "$config")"
+check 'a last line without a newline stays a line' 'last line without newline' "$(head -n 1 "$config")"
+check_true 'a last line without a newline: the marker is line 2' bash -c "sed -n 2p '$config' | grep -qE '$MARKER_RE'"
 
 new_case missing-config
 run_install --add-start-line
@@ -561,18 +531,48 @@ printf '%s' "$other" > "$c/startline.file"
 printf '%s' 'exec /somewhere/start' > "$c/startline.line"
 run_install --add-start-line
 check 'two start lines: the record has both entries' "$config
-# added by wayland-air-raid-map
+$(added_marker)
 exec $app/start
 $other
-# added by wayland-air-raid-map
+$(grep -E "$MARKER_RE" "$other")
 exec /somewhere/start" "$(cat "$state/start-line")"
-sed -i 's/^# added by wayland-air-raid-map$/# changed/' "$config"
+sed -i -E 's/^# added by wayland-air-raid-map .*$/# changed/' "$config"
 cp "$config" "$c/changed"
 run_install --uninstall
 check 'two start lines: uninstall removes the pair it finds' 'b' "$(cat "$other")"
 check 'two start lines: the changed file is left alone' "$(cat "$c/changed")" "$(cat "$config")"
 check 'two start lines: one warning for the pair not found' 1 "$(grep -c 'warning: .*not found' "$c/err")"
 check_true 'two start lines: the warning names the file' grep -qF "$config" "$c/err"
+
+# Each addition has a unique marker: uninstall removes only its own pair.
+new_case unique-marker
+mkdir -p "$(dirname "$config")"
+echo 'a' > "$config"
+run_install --add-start-line
+line=$(cat "$c/startline.line")
+{ printf '# added by wayland-air-raid-map\n%s\n' "$line"; cat "$config"; } > "$c/with-copy"
+cp "$c/with-copy" "$config"
+run_install --uninstall
+check 'unique marker: a copy of the marker and line earlier in the file stays' \
+    "# added by wayland-air-raid-map
+$line
+a" "$(cat "$config")"
+
+new_case duplicate-marker
+mkdir -p "$(dirname "$config")"
+echo 'a' > "$config"
+run_install --add-start-line
+marker=$(added_marker)
+line=$(cat "$c/startline.line")
+printf '%s\n%s\n' "$marker" "$line" >> "$config"
+cp "$config" "$c/before"
+run_install --uninstall
+check 'a duplicate unique marker: status' 0 "$code"
+check 'a duplicate unique marker is refused: the file is not changed' "$(cat "$c/before")" "$(cat "$config")"
+check_true 'a duplicate unique marker: warning' grep -q "warning: .*more than once in $config" "$c/err"
+check 'a duplicate unique marker: the entry is kept in .left' "$config
+$marker
+$line" "$(cat "$c/home/.local/state/wayland-air-raid-map-start-line.left" 2>&1)"
 
 new_case uninstall-nothing
 run_install --uninstall
@@ -586,7 +586,7 @@ new_case uninstall-changed
 mkdir -p "$(dirname "$config")"
 echo 'a' > "$config"
 run_install --add-start-line
-sed -i 's/^# added by wayland-air-raid-map$/# my own comment/' "$config"
+sed -i -E 's/^# added by wayland-air-raid-map .*$/# my own comment/' "$config"
 cp "$config" "$c/changed"
 run_install --uninstall
 check 'uninstall: lines not found: status' 0 "$code"
@@ -630,14 +630,14 @@ if [ "$(id -u)" -ne 0 ]; then
     check_true 'read-only config folder: no temporary file' test ! -e "$config.wayland-air-raid-map.tmp"
     left="$c/home/.local/state/wayland-air-raid-map-start-line.left"
     check 'read-only config folder: the entry is kept' "$config
-# added by wayland-air-raid-map
+$(added_marker)
 exec $app/start" "$(cat "$left" 2>&1)"
     check_true 'read-only config folder: the kept pairs file is printed' \
         grep -qF '~/.local/state/wayland-air-raid-map-start-line.left' "$c/out"
     # A later install takes the kept pairs into its record; the next uninstall removes the line.
     run_install
     check 'a later install records the kept entry' "$config
-# added by wayland-air-raid-map
+$(added_marker)
 exec $app/start" "$(cat "$state/start-line" 2>&1)"
     check_true 'a later install: the kept pairs file is gone' test ! -e "$left"
     run_install --uninstall
@@ -723,6 +723,18 @@ for folder in run cache banner; do
     check_true "a picture of the program ($folder) is not saved" test ! -e "$state/saved-wallpaper.json"
     check_true "a picture of the program ($folder): warning" grep -q 'warning: .*no wallpaper is saved' "$c/err"
 done
+
+# The data folder is a symbolic link, and the backend reports the resolved path
+# (hyprpaper does): the picture is still ours.
+new_case ours-symlink
+mkdir -p "$c/realdata"
+ln -s "$c/realdata" "$c/datalink"
+extra_env=(XDG_DATA_HOME="$c/datalink")
+printf '{"backend":"hyprpaper","outputs":{"eDP-1":"%s"}}\n' "$c/realdata/wayland-air-raid-map/banner.png" > "$c/save.json"
+run_install
+check 'a resolved path in a linked data folder: status' 0 "$code"
+check_true 'a resolved path in a linked data folder is ours: not saved' test ! -e "$state/saved-wallpaper.json"
+check_true 'a resolved path in a linked data folder: warning' grep -q 'warning: .*picture of wayland-air-raid-map' "$c/err"
 
 # The saved file cannot be moved out of the state folder: it stays there.
 if [ "$(id -u)" -ne 0 ]; then

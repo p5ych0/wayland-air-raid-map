@@ -357,4 +357,12 @@ test('a start line inside a block comment is not present', () => {
     assertEqual(go({compositor: 'niri', configText: `/* old */\n${niriLine}\n`}).present, true, 'kdl line after a closed block');
 });
 
+test('kdl block comments nest', () => {
+    const niriLine = `spawn-at-startup "${CMD}"`;
+    assertEqual(go({compositor: 'niri', configText: `/* a /* b */ ${niriLine} */\n`}).present, false, 'one line');
+    assertEqual(go({compositor: 'niri', configText: `/* a\n/* b */\n${niriLine}\n*/\n`}).present, false, 'more lines');
+    assertEqual(go({compositor: 'niri', configText: `/* a /* b */ c */\n${niriLine}\n`}).present, true, 'after a nested block');
+    assertEqual(go({compositor: 'niri', configText: `/* not closed\n${niriLine}\n`}).present, false, 'not closed');
+});
+
 run();

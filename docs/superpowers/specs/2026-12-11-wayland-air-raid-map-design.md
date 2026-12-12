@@ -373,9 +373,12 @@ session.
 
 4. If the config file already has the line, the script says so and shows
    nothing more.
-5. With `--add-start-line`, the script appends the line to the config file.
-   It writes a backup first and tells the user the backup path. Uninstall
-   removes the line only if the script added it.
+5. With `--add-start-line`, the script appends the line to a line-based
+   config file only: the Sway config and `hyprland.conf`. It writes a backup
+   first and tells the user the backup path. Each addition has its own marker
+   comment, and uninstall removes the line only if the script added it. The
+   script does not edit `hyprland.lua` or the niri `config.kdl`: it prints the
+   marker and the line, and the user adds them at the top level.
 6. The script starts the timer now, so the user does not need to log out.
 
 ### 5.9 Install and uninstall
