@@ -28,7 +28,7 @@ check "the failure unit does not start" test "$(invocation "$FAILED")" = "$nc_fa
 user_journal -o short-iso-precise --since "@$nc_since" -u "$APP" -u "$APP-failed" -p debug > "$OUT/no-compositor-journal.txt"
 indented grep -i 'skip\|fail' "$OUT/no-compositor-journal.txt"
 # The log level of the skip line (job.c: a skipped start job logs at LOG_INFO, 6).
-indented user_journal --since "@$nc_since" -u "$APP" -g skipped -o verbose | grep -E '^ *PRIORITY='
+indented user_journal --since "@$nc_since" -u "$APP" -g skipped -o verbose | grep -E 'PRIORITY=|MESSAGE='
 check "the journal has no failure" test "$(grep -cE 'Failed|status=[1-9]|Triggering' "$OUT/no-compositor-journal.txt")" = 0
 # shellcheck disable=SC2086 # One NAME=value in a line, without spaces.
 user_systemctl set-environment $nc_saved
