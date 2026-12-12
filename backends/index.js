@@ -19,7 +19,8 @@ const PROGRAMS = [
 // Why a pair is turned off, for the refusal message.
 const DISABLED_REASON = {
     'hyprland/hyprpaper': 'it shows the background between two pictures. ' +
-        'Use awww (start awww-daemon; it wins when both run)',
+        'Use awww: start awww-daemon, remove the line that starts hyprpaper, and run pkill -x hyprpaper ' +
+        '(hyprpaper can cover awww)',
 };
 
 const SWAYBG = 'swaybg is not supported: it cannot change the picture without a restart. Use awww instead. Run ./install.sh for the steps.';
@@ -76,10 +77,35 @@ export function detectBackend(compositorName, names, disabled = BACKEND_DISABLED
             if (names.has(other))
                 throw new Error(`${other} is not supported. ${useMessage(disabled)}`);
         }
-        throw new Error(noneMessage(disabled));
+        // noProgram: updater/main.js waits for the program at the start of a session.
+        throw Object.assign(new Error(noneMessage(disabled)), {noProgram: true});
     }
     const pair = `${compositorName}/${backend.name}`;
     if (disabled.has(pair))
         throw new Error(disabledMessage(pair, backend.name, display));
     return backend;
+}
+
+// The programs that draw a background surface next to awww. awww is chosen when one of
+// them runs too, but the compositor draws a background surface that is made later above
+// an earlier one. In the Sway test container, swaybg covered awww after "swaymsg reload"
+// (Sway starts swaybg again) and when swaybg started after awww-daemon
+// (docs/decisions/2026-12-12-backend-update-method.md). hyprpaper makes new surfaces too.
+const COVERING = ['swaybg', 'hyprpaper'];
+
+// The programs of COVERING that run next to the chosen awww backend (awww or swww).
+export function coveringPrograms(backend, names) {
+    return backend.name === 'awww' ? COVERING.filter(name => names.has(name)) : [];
+}
+
+// One warning line for each program of coveringPrograms, with the steps to stop it.
+// install.sh prints the steps with the config file path.
+export function coverWarnings(compositorName, backend, names) {
+    const display = DISPLAY[compositorName] ?? compositorName;
+    return coveringPrograms(backend, names).map(name => (name === 'swaybg'
+        ? 'swaybg runs too: it covers the map of awww when it starts after awww-daemon (Sway starts it again at each ' +
+          `reload). Remove the line that starts swaybg from the ${display} config (in Sway: the "output * bg" line), ` +
+          `then stop swaybg: ${compositorName === 'sway' ? 'swaymsg reload' : 'pkill -x swaybg'}. ./install.sh prints the steps.`
+        : `hyprpaper runs too: it can cover the map of awww. Remove the line that starts hyprpaper from the ${display} ` +
+          'config, then stop hyprpaper: pkill -x hyprpaper. ./install.sh prints the steps.'));
 }

@@ -36,7 +36,8 @@ for tool in bash sh cat sed awk grep cp mv rm mkdir dirname basename readlink ch
 done
 
 # The fake gjs. FAKE is the folder of one case: detect.json or detect.err, save.json,
-# startline-for.json, os-release, restore.fail. startline.file and startline.line give
+# startline-for.json, os-release, restore.fail, restore.json, clear-own.json,
+# clear-own.fail. startline.file and startline.line give
 # the startline result: present is true when a line-based config ("#" marker) has the
 # line. With target.active, the line is not needed when the manager has SWAYSOCK
 # (manager.SWAYSOCK, from the fake systemctl) and SWAYSOCK is not a name after startline. startline-for <the start command> gives the
@@ -55,7 +56,7 @@ case \$2 in
         dir=\$(dirname "\$3"); : > "\$3"; shift 3
         for size in "\$@"; do : > "\$dir/banner-\$size.png"; done
         exit 0 ;;
-    */updater/install-cli.js) ;;
+    */updater/install-cli.js) [ "\$3" != disabled-pairs ] || exec "$real_gjs" "\$@" ;;
     *) exit 9 ;;
 esac
 case \$3 in
@@ -87,7 +88,10 @@ case \$3 in
             "\$(json "\$file")" "\$(json "\$marker")" "\$(json "\$line")" "\$present" ;;
     restore)
         if [ -e "\$FAKE/restore.fail" ]; then echo "wayland-air-raid-map: awww img failed" >&2; exit 1; fi
-        echo '{"restored":["eDP-1"]}' ;;
+        if [ -e "\$FAKE/restore.json" ]; then cat "\$FAKE/restore.json"; else echo '{"restored":["eDP-1"],"cleared":[]}'; fi ;;
+    clear-own)
+        if [ -e "\$FAKE/clear-own.fail" ]; then echo "wayland-air-raid-map: No supported wallpaper program runs." >&2; exit 1; fi
+        if [ -e "\$FAKE/clear-own.json" ]; then cat "\$FAKE/clear-own.json"; else echo '{"cleared":[]}'; fi ;;
     *) exit 9 ;;
 esac
 EOF
@@ -195,34 +199,50 @@ new_case no-gjs-arch
 run_with "$sys"
 check 'no gjs prints the arch command: status' 1 "$code"
 check 'no gjs prints the arch command' "gjs is not installed. Install it with:
-    sudo pacman -S --needed gjs libsoup3 pango cairo
+    sudo pacman -S --needed gjs libsoup3 pango gobject-introspection-runtime
 Then run ./install.sh again." "$err"
 check_true 'no gjs changes nothing' test ! -e "$c/home/.local"
 
 new_case no-gjs-arch-like
 printf 'ID=endeavouros\nID_LIKE="arch"\n' > "$c/os-release"
 run_with "$sys"
-check 'no gjs on an Arch derivative prints the arch command' "    sudo pacman -S --needed gjs libsoup3 pango cairo" "$(sed -n 2p "$c/err")"
+check 'no gjs on an Arch derivative prints the arch command' "    sudo pacman -S --needed gjs libsoup3 pango gobject-introspection-runtime" "$(sed -n 2p "$c/err")"
 
 new_case no-gjs-fedora
 printf 'NAME="Fedora Linux"\nID=fedora\n' > "$c/os-release"
 run_with "$sys"
 check 'no gjs prints the fedora command' "gjs is not installed. Install it with:
-    sudo dnf install gjs libsoup3 pango
+    sudo dnf install gjs libsoup3 pango gobject-introspection
 Then run ./install.sh again." "$err"
 
 new_case no-gjs-ubuntu
 printf 'ID=ubuntu\nID_LIKE=debian\n' > "$c/os-release"
 run_with "$sys"
-check 'no gjs prints the debian command' "    sudo apt install gjs gir1.2-soup-3.0 gir1.2-pango-1.0" "$(sed -n 2p "$c/err")"
+check 'no gjs prints the debian command' "    sudo apt install gjs gir1.2-soup-3.0 gir1.2-pango-1.0 gir1.2-freedesktop" "$(sed -n 2p "$c/err")"
 
 new_case no-gjs-unknown
 printf 'ID=gentoo\n' > "$c/os-release"
 run_with "$sys"
 check 'no gjs on unknown family lists names: status' 1 "$code"
 check 'no gjs on unknown family lists names' "gjs is not installed. Install these items:
-    gjs, libsoup 3, Pango, cairo
+    gjs, libsoup 3, Pango, the cairo typelib (cairo-1.0.typelib)
 Then run ./install.sh again." "$err"
+
+# The packages of the gjs hint are gjs and the packages of updater/deps.js (the README
+# table has the same packages): one list for each family.
+printf '%s\n' "import {CHECKS} from 'file://$root/updater/deps.js';" \
+    "for (let i = 0; i < 3; i++) print(['gjs', ...new Set(CHECKS.map(check => check.packages[i]))].join(' '));" \
+    > "$tmp/deps-list.js"
+mapfile -t deps_lists < <("$real_gjs" -m "$tmp/deps-list.js")
+i=0
+for id in arch fedora debian; do
+    new_case "no-gjs-deps-$id"
+    printf 'ID=%s\n' "$id" > "$c/os-release"
+    run_with "$sys"
+    check "no gjs on $id: the packages of updater/deps.js" "${deps_lists[i]:-none}" \
+        "$(sed -n 2p "$c/err" | sed 's/^ *sudo \(pacman -S --needed\|dnf install\|apt install\) //')"
+    i=$((i + 1))
+done
 
 # --- options ---
 new_case options
@@ -262,6 +282,31 @@ Use awww instead:
 check_true 'swaybg asks for the awww-daemon line' grep -q 'install-cli.js startline-for awww-daemon$' "$c/log"
 check_true 'swaybg changes nothing' test ! -e "$c/home/.local"
 check 'swaybg does not touch systemd' '' "$(grep -E 'enable|start |daemon-reload' "$c/log")"
+
+# swaybg or hyprpaper next to awww: awww is chosen, but the other program can cover it.
+# The install goes on and prints the steps to stop it (the steps 2 and 3 of the swaybg
+# steps, without the start of awww-daemon, which runs).
+new_case cover-swaybg-sway
+echo '{"compositor":"sway","backend":"awww","covers":["swaybg"]}' > "$c/detect.json"
+printf '{"compositor":"sway","needed":true,"file":"%s","line":"exec awww-daemon","present":false}\n' "$c/home/.config/sway/config" > "$c/startline-for.json"
+run_install
+check 'swaybg next to awww: the install goes on' 0 "$code"
+check_true 'swaybg next to awww: installed' grep -q ': installed\.' "$c/out"
+check 'swaybg next to awww: the steps' 'wayland-air-raid-map: warning: swaybg runs too. The map goes to awww, but swaybg covers it when swaybg starts after awww-daemon (Sway starts swaybg again at each reload). Stop swaybg:
+1. In ~/.config/sway/config, remove the "output * bg" line or comment it out. Add this line, so that awww-daemon starts at each login:
+    exec awww-daemon
+2. Stop swaybg now:
+    swaymsg reload' "$err"
+
+new_case cover-hyprpaper
+echo '{"compositor":"hyprland","backend":"awww","covers":["hyprpaper"]}' > "$c/detect.json"
+printf '%s\n' "{\"compositor\":\"hyprland\",\"needed\":true,\"file\":\"$c/home/.config/hypr/hyprland.conf\",\"marker\":\"# added by wayland-air-raid-map\",\"line\":\"exec-once = awww-daemon\",\"present\":true}" > "$c/startline-for.json"
+run_install
+check 'hyprpaper next to awww: the install goes on' 0 "$code"
+check 'hyprpaper next to awww: the steps' 'wayland-air-raid-map: warning: hyprpaper runs too. The map goes to awww, but hyprpaper can cover it. Stop hyprpaper:
+1. In ~/.config/hypr/hyprland.conf, remove the line that starts hyprpaper. The file already starts awww-daemon at each login.
+2. Stop hyprpaper now:
+    pkill -x hyprpaper' "$(grep -v 'banner\|monitor sizes' "$c/err")"
 
 new_case swaybg-niri
 rm "$c/detect.json"
@@ -336,8 +381,9 @@ new_case install
 run_install
 check 'install: status' 0 "$code"
 check 'install copies only runtime files, and draws the small banner' \
-    'LICENSE backends banner.png compositors core failed.sh start updater' \
+    'LICENSE backends banner.png compositors core disabled-pairs failed.sh start updater' \
     "$(cd "$app" && echo *)"
+check 'install writes the turned-off pairs for failed.sh' 'hyprland/hyprpaper' "$(cat "$app/disabled-pairs" 2>&1)"
 check 'install on Sway: no monitor sizes, no full-size banners' \
     "gjs -m $app.new/updater/banner.js $app.new/banner.png" \
     "$(grep -e 'banner-sizes' -e 'banner.js' "$c/log")"
@@ -835,8 +881,9 @@ run_install --uninstall
 check 'uninstall: status' 0 "$code"
 check 'uninstall removes only the added line' "$(cat "$c/original")
 bindsym \$mod+d exec fuzzel" "$(cat "$config")"
-check_true 'uninstall restores the saved wallpaper' \
-    grep -q "install-cli.js restore $state/saved-wallpaper.json\$" "$c/log"
+check_true 'uninstall restores the saved wallpaper and gives the folders of the program' \
+    grep -qF "install-cli.js restore $state/saved-wallpaper.json $app $app.new $app.old $c/home/.cache/wayland-air-raid-map $c/run/wayland-air-raid-map" "$c/log"
+check_true 'uninstall names the restored outputs' grep -qxF 'Restored the saved wallpaper on eDP-1.' "$c/out"
 check_true 'uninstall stops the timer before the restore' \
     test "$(grep -n 'disable --now wayland-air-raid-map.timer' "$c/log" | cut -d: -f1)" -lt \
     "$(grep -n 'install-cli.js restore' "$c/log" | cut -d: -f1)"
@@ -906,9 +953,33 @@ new_case uninstall-nothing
 run_install --uninstall
 check 'uninstall with nothing installed: status' 0 "$code"
 check_true 'uninstall with nothing installed: one calm line' \
-    grep -qxF 'Nothing to restore: no saved wallpaper.' "$c/out"
+    grep -qxF 'Nothing was saved, and no output shows the map.' "$c/out"
 check 'uninstall with nothing installed: no restore call' '' "$(grep 'install-cli.js restore' "$c/log")"
+check_true 'uninstall with nothing saved: clear-own with the folders of the program' \
+    grep -qF "install-cli.js clear-own $app $app.new" "$c/log"
 check 'uninstall with nothing installed: no error' '' "$err"
+
+# A fresh awww-daemon showed a color at the install: the saved file has no picture, or
+# there is no saved file. The map must not stay (the README path for hyprpaper and
+# swaybg users).
+new_case uninstall-cleared
+echo '{"cleared":["HEADLESS-1","DP-2"]}' > "$c/clear-own.json"
+run_install --uninstall
+check 'nothing saved, the map shown: the outputs are named' 'Nothing was saved; cleared the map from HEADLESS-1, DP-2.' "$(grep -v uninstalled "$c/out")"
+echo '{"restored":[],"cleared":["HEADLESS-1"]}' > "$c/restore.json"
+mkdir -p "$state"; echo '{"backend":"awww","outputs":{}}' > "$state/saved-wallpaper.json"
+run_install --uninstall
+check 'an empty saved file: the map is cleared' 'Nothing was saved; cleared the map from HEADLESS-1.' "$(grep -v uninstalled "$c/out")"
+echo '{"restored":["eDP-1","HDMI-A-1"],"cleared":["DP-2"]}' > "$c/restore.json"
+mkdir -p "$state"; echo '{"backend":"awww","outputs":{}}' > "$state/saved-wallpaper.json"
+run_install --uninstall
+check 'restored, and one output still showed the map' 'Restored the saved wallpaper on eDP-1, HDMI-A-1.
+Cleared DP-2: it showed the map.' "$(grep -v uninstalled "$c/out")"
+: > "$c/clear-own.fail"
+run_install --uninstall
+check 'nothing saved, clear-own fails: status 0' 0 "$code"
+check 'nothing saved, clear-own fails: the reason' 'Nothing was saved. Could not clear the map: No supported wallpaper program runs.
+If your config sets a wallpaper, your next login shows it.' "$(grep -v uninstalled "$c/out")"
 
 new_case uninstall-changed
 mkdir -p "$(dirname "$config")"

@@ -14,7 +14,8 @@
 #   hyprland/hyprpaper is in BACKEND_DISABLED (backends/index.js), so install.sh refuses
 #   it. To test the pair again, remove it from BACKEND_DISABLED in the working tree first:
 #   run.sh uses the working tree (a read-only mount or a copy), not a commit.
-#   scenarios (default, in this order): install layouts flicker banner session-end uninstall
+#   scenarios (default, in this order): install layouts flicker banner no-compositor
+#   session-end uninstall uninstall-color
 #   (the scenario soak is not in the default list: tests/leak/soak.sh starts it)
 #   The scenarios share one container and run in the given order. A scenario that
 #   needs the program installs it first if it is not installed.
@@ -37,7 +38,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-ALL=(install layouts flicker banner session-end uninstall)
+ALL=(install layouts flicker banner no-compositor session-end uninstall uninstall-color)
 
 usage() {
     echo "usage: $0 <compositor> <backend> [scenario ...]" >&2

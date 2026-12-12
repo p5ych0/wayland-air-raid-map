@@ -231,6 +231,12 @@ The steps of the GNOME spec, section 5.4, with these changes:
 - **Step 0, new:** find the compositor (section 5.5). If its socket does not
   exist, the session ended: stop the timer and exit with success. The journal
   gets one line, not an error.
+- **Login wait, new:** if no wallpaper program runs and the compositor
+  socket is younger than 20 s (its mtime), the run prints "waiting for the
+  wallpaper program" and exits with success. The first run at login can come
+  before the compositor starts the wallpaper program; the next run (30 s
+  later) tries again, and the failure banner does not start. After 20 s, no
+  wallpaper program is a run error, as before.
 - **Step 7:** the render key covers all monitors.
 - **Step 9:** draw one picture for each enabled monitor.
 - **Step 10:** give each new picture to the wallpaper program (section 5.6).
@@ -286,6 +292,14 @@ in this spec applies when the pair is turned on again.
 that names the supported programs. If swaybg, mpvpaper, or wpaperd runs, the
 message says that it is not supported. While hyprpaper is turned off, the
 detection refuses hyprpaper, and the messages name only awww.
+
+When swaybg or hyprpaper runs next to `awww-daemon`, the detection chooses
+awww. The other program can still cover it: the compositor draws a
+background surface that is made later above an earlier one (Sway starts its
+swaybg again at each reload). The install goes on and prints the steps to
+stop the program and to remove its start line. Each run prints the same
+warning in the journal, and the run does not fail. See
+[`docs/decisions/2026-12-12-backend-update-method.md`](../../decisions/2026-12-12-backend-update-method.md).
 
 **awww:** `awww img -o OUT --resize crop --transition-type none FILE`. The
 picture keeps one file name for each picture group. The writer uses an atomic
@@ -365,6 +379,17 @@ The GNOME spec, section 5.7, applies, with these changes:
   manager, then starts the timer. The start line of section 5.8 runs it.
 - On a session without `graphical-session.target`, the run stops the timer
   when the compositor socket is gone (section 5.4, step 0).
+- The service has `ConditionEnvironment=|HYPRLAND_INSTANCE_SIGNATURE`,
+  `ConditionEnvironment=|SWAYSOCK` and `ConditionEnvironment=|NIRI_SOCKET`.
+  Another desktop of the same user (KDE Plasma, GNOME) also starts
+  `graphical-session.target` and the timer, but the manager has no compositor
+  variable. Then systemd skips the run: GJS does not start, the run does not
+  fail, and `OnFailure=` does not start the banner. systemd checks the
+  conditions at each start of the service, so the first run after the start
+  command imports the variables works. The journal gets one line for each
+  skipped run, at the info level ("... skipped, no trigger condition checks
+  were met."). A manual run of `updater/main.js` without a compositor variable
+  still exits 1.
 
 **Failure banner:** the `OnFailure=` unit runs a POSIX shell script. It does
 not start GJS. The script finds the backend again and shows the banner from
@@ -378,6 +403,12 @@ background color `#0e1722`:
   on Hyprland the install draws `banner-<W>x<H>.png` for each monitor size,
   and `failed.sh` shows it with `cover` ([`docs/decisions/2026-12-12-backend-update-method.md`](../../decisions/2026-12-12-backend-update-method.md)). While the pair is turned off,
   Hyprland uses awww, which has a fill color.
+
+The script does not use a pair of `BACKEND_DISABLED`: the install writes
+the pairs to `~/.local/share/wayland-air-raid-map/disabled-pairs`, one
+`compositor/backend` in a line (`install-cli.js disabled-pairs`), and
+`failed.sh` skips a pair that is listed there. So while hyprpaper on Hyprland
+is turned off, a failed run does not put the banner on hyprpaper.
 
 The service has `After=wayland-air-raid-map-failed.service`, with no `Wants=`
 or `Requires=`. A next run waits for a queued or running banner job, so the
@@ -445,9 +476,21 @@ Install (`./install.sh`):
    logout. Uninstall takes the same lock. Without `flock`, uninstall goes on
    without the lock and warns; install stops.
 3. Find the compositor and the wallpaper program. If either is not
-   supported, stop with a message.
+   supported, stop with a message. If the socket of the compositor is not
+   live (for example in a tmux or ssh shell of an earlier session), stop with
+   "the <compositor> socket is not live; run ./install.sh from a terminal in
+   the running session": the import of step 8 would give the manager a dead
+   socket.
 4. Save the current wallpaper:
-   - awww: the output and file of each monitor, from `awww query`.
+   - awww: the output and file of each monitor, from `awww query`, and the
+     color of each monitor that shows a color. A new `awww-daemon` shows a
+     color, not a picture. awww 0.12.1 writes the color in `awww query --json`
+     as `#` and the hex of a little-endian u32 of [r, g, b, a] (`3a6b35` is
+     `#ff356b3a`; a new daemon is `#0`), and in the text form as `3A6B35`.
+     The colors are saved only when `awww --version` is 0.12.x. With another
+     version, or a value that does not parse, no color is saved for that
+     output (no guessed byte order); the uninstall then fills the output with
+     black if it shows the map.
    - hyprpaper (when the pair is turned on again): `hyprctl hyprpaper listactive`.
 5. Copy the program to `~/.local/share/wayland-air-raid-map/`. Draw the
    failure banner there. Before the swap, stop the timer, the service and then
@@ -467,7 +510,7 @@ the full install command and stops. Example:
 
 ```
 gjs is not installed. Install it with:
-    sudo pacman -S --needed gjs libsoup3 pango cairo
+    sudo pacman -S --needed gjs libsoup3 pango gobject-introspection-runtime
 Then run ./install.sh again.
 ```
 
@@ -479,7 +522,14 @@ package must have the file that the check loads, as in the GNOME version.
 Uninstall (`./install.sh --uninstall`):
 
 1. Stop and disable the timer.
-2. Put back the saved wallpaper with the same wallpaper program.
+2. Put back the saved wallpaper with the same wallpaper program: the
+   pictures with `awww img --resize crop`, the colors with
+   `awww clear <rrggbb> -o OUT`. Then fill each output that still shows a file
+   in a folder of the program with black (`awww clear 000000 -o OUT`), also
+   when nothing was saved, so that the frozen map does not stay. The script
+   names the outputs: "Restored the saved wallpaper on <outputs>.",
+   "Cleared <output>: it showed the map.", or "Nothing was saved; cleared the
+   map from <outputs>.".
 3. If the script added the start line, remove it.
 4. Delete the program, the units, the cache, the state, and the pictures.
 5. If step 2 fails, tell the user that the next login restores the wallpaper

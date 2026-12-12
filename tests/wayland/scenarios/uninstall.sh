@@ -80,7 +80,7 @@ check "the start line starts the timer" uninstall_timer_active
 check "a run of the new session shows the map" uninstall_map_shown
 check "install.sh --uninstall exits 0" uninstall_run
 sed 's/^/#   uninstall: /' "$OUT/uninstall.stdout" "$OUT/uninstall.stderr"
-check "install.sh --uninstall restores the saved wallpaper" grep -qx 'Restored the saved wallpaper.' "$OUT/uninstall.stdout"
+check "install.sh --uninstall restores the saved wallpaper" grep -qxF "Restored the saved wallpaper on $OUTPUT1." "$OUT/uninstall.stdout"
 check "$BACKEND shows the wallpaper from before the install" uninstall_known
 check "the screenshot shows the wallpaper from before the install" uninstall_known_pixel
 check "the timer is not loaded or not active" test "$(user_systemctl is-active "$TIMER")" != active

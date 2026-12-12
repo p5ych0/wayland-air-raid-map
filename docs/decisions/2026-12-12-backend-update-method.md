@@ -64,7 +64,7 @@ So the pair fails after the harness was ruled out:
 - The other checks of the hyprpaper run pass (132 of 133).
 
 Decision: `hyprland/hyprpaper` is in `BACKEND_DISABLED` (`backends/index.js`).
-The detection refuses the pair with the message "hyprpaper on Hyprland is not supported in this version: it shows the background between two pictures. Use awww (start awww-daemon; it wins when both run). See the README."
+The detection refuses the pair with the message "hyprpaper on Hyprland is not supported in this version: it shows the background between two pictures. Use awww: start awww-daemon, remove the line that starts hyprpaper, and run pkill -x hyprpaper (hyprpaper can cover awww). See the README."
 While the pair is off, the other detection messages name only awww. They come from `BACKEND_DISABLED`, so they name hyprpaper again when the pair is turned on.
 hyprpaper runs only on Hyprland, so this turns off the whole hyprpaper backend.
 The code of the backend stays, with its unit tests, for a later hyprpaper that changes the picture in place.
@@ -92,9 +92,32 @@ After the fix, the `banner` scenario passes with hyprpaper: 15 of 15 edge points
 awww has a fill color (`--resize no --fill-color 0e1722`), so awww needs no change. It also passes.
 The fix stays in the code while the pair is turned off.
 
+## awww next to swaybg or hyprpaper
+
+When `awww-daemon` runs, the detection chooses awww, also when swaybg or hyprpaper runs too.
+That is true for the detection only. The compositor draws a background surface that is made later above an earlier one, so the other program can cover the map while `awww query` reports the map and each run succeeds.
+
+Check in the Sway test container (Sway 1.12, awww 0.12.1, swaybg 1.2.2; one 1920x1080 headless output; center pixel of a `grim` screenshot):
+
+| Step | Center pixel | Seen on the screen |
+|---|---|---|
+| Config `output * bg #00ff00 solid_color` and `exec awww-daemon`; then `awww clear ff0000` | 255 0 0 | awww (swaybg started first) |
+| `swaymsg reload` (Sway starts its swaybg again) | 0 255 0 | swaybg covers awww |
+| `awww clear 0000ff` after the reload | 0 255 0 | swaybg still covers awww |
+| `pkill -x swaybg` | 0 0 255 | awww |
+| `swaybg -c '#ffff00'` started after awww | 255 255 0 | swaybg covers awww |
+| `swaymsg 'output * bg #00ffff solid_color'` | 0 255 255 | swaybg covers awww |
+
+So swaybg covers awww when swaybg starts after `awww-daemon`: at each Sway reload with an `output * bg` line. Output hotplug can do the same (not checked).
+hyprpaper was not checked in the VM; it makes new surfaces too (see above), so it can cover awww in the same way.
+
+Fix (commit "fix: warn when swaybg or hyprpaper can cover awww"): `install-cli.js detect` returns the programs that can cover awww.
+The install goes on, and prints the steps to stop the program and remove its start line: for swaybg, the steps 2 and 3 of the swaybg steps (Sway: remove the `output * bg` line, then `swaymsg reload`; other compositors: remove the line, then `pkill -x swaybg`); for hyprpaper, remove its start line, then `pkill -x hyprpaper`.
+Each run prints the same warning in the journal; the run does not fail.
+
 ## Consequences
 
 - All supported pairs use awww with no transition and with one stable file name.
 - hyprpaper users get a refusal at install, with the README as the reference.
-  They can install awww: `awww-daemon` wins when both programs run.
+  They can install awww. When both programs run, the detection chooses awww, but hyprpaper can cover it: the install and each run print the steps to stop hyprpaper (see "awww next to swaybg or hyprpaper" below).
 - The 24-hour run of spec 7.4 (check 5) was planned with hyprpaper on Hyprland. With the pair turned off, that run must use awww on Hyprland, or the owner can drop it.

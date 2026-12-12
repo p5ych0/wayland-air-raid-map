@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Helper for install.sh: gjs -m updater/install-cli.js <command> [args]
-//   detect           -> {compositor, backend}
+//   detect           -> {compositor, backend, covers}: covers are the programs that
+//                       can cover awww (swaybg, hyprpaper), with a warning on stderr
 //   startline [<name>...]
 //                    -> the startLine result for this session (spec 5.8). The names
 //                       count as absent from the manager environment: an earlier
@@ -13,19 +14,38 @@
 //   banner-sizes     -> {sizes: "<W>x<H> ..."}: the physical sizes of the monitors, once
 //                       each, for the full-size failure banners (updater/banner.js)
 //   save             -> {backend, outputs}: the wallpaper now, for uninstall
-//   restore <file>   -> gives the saved wallpaper back; fails if a saved picture is missing
-// Success: JSON on stdout, exit 0. Failure: one line on stderr, exit 1.
+//   restore <file> [<folder>...]
+//                    -> {restored, cleared}: gives the saved wallpaper back (pictures and
+//                       colors); fails if a saved picture is missing. Then fills each
+//                       output that still shows a file in a folder of the program with
+//                       black (cleared), so that the frozen map does not stay.
+//   clear-own [<folder>...]
+//                    -> {cleared}: the second part of restore only, when nothing is saved
+//   disabled-pairs   -> the pairs of BACKEND_DISABLED, one "compositor/backend" in a
+//                       line (not JSON): install.sh writes them to APPDIR/disabled-pairs
+//                       for failed.sh
+// Success: JSON on stdout (disabled-pairs: lines), exit 0. Failure: one line on stderr, exit 1.
 import GLib from 'gi://GLib';
 import System from 'system';
-import {detectBackend} from '../backends/index.js';
-import {detectCompositor, readMonitors} from '../compositors/index.js';
+import {BACKEND_DISABLED, coveringPrograms, coverWarnings, detectBackend} from '../backends/index.js';
+import {detectCompositor, readMonitors, socketLive} from '../compositors/index.js';
 import {PIXEL_CAP} from '../core/layout.js';
 import {realRunner} from './command.js';
+import {ownTest} from './own-picture.js';
 import {processNames} from './processes.js';
 import {startLine, startTarget} from './startline.js';
 
 const NAME = 'wayland-air-raid-map';
 const NO_COMPOSITOR = 'No supported compositor: HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK and NIRI_SOCKET are not set.';
+
+const TITLE = {hyprland: 'Hyprland', sway: 'Sway', niri: 'niri'};
+// The variables of the socket path of each compositor, in the order to check (as
+// SOCKET_VARIABLES in updater/run.js).
+const SOCKET_VARIABLES = {
+    hyprland: ['XDG_RUNTIME_DIR', 'HYPRLAND_INSTANCE_SIGNATURE'],
+    sway: ['SWAYSOCK'],
+    niri: ['NIRI_SOCKET'],
+};
 
 const oneLine = text => String(text).replace(/\s*\n\s*/g, ' ').trim();
 const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
@@ -101,15 +121,39 @@ async function startLineCommand({env, runner, readFile}, cmd = null, absent = []
     return startLine(input);
 }
 
+// Fills each output that shows a file in one of the folders with black. A backend
+// without clearOwn (hyprpaper) clears nothing.
+async function clearOwn(backend, runner, folders) {
+    if (folders.length === 0 || typeof backend.clearOwn !== 'function') return [];
+    return backend.clearOwn(runner, ownTest(folders));
+}
+
 // argv: the arguments after the script name. Returns {status, stdout, stderr}.
 // readFile(path) returns the text, or null if the file does not exist.
-export async function runCli(argv, {env, runner, procNames, readFile}) {
+// live(path) is socketLive; tests give another one.
+export async function runCli(argv, {env, runner, procNames, readFile, live = socketLive}) {
     try {
         const [command, ...args] = argv;
         switch (command) {
         case 'detect': {
             const compositor = requireCompositor(env);
-            return ok({compositor: compositor.name, backend: detectBackend(compositor.name, procNames).name});
+            // A shell of an earlier session (tmux, ssh) can keep the variable of a
+            // compositor that is gone. The install would import that dead socket into the
+            // manager, and the first run would stop the timer.
+            const title = TITLE[compositor.name] ?? compositor.name;
+            const socket = compositor.socketPath(env);
+            if (socket === null) {
+                const variables = SOCKET_VARIABLES[compositor.name] ?? [];
+                const missing = variables.find(variable => !env[variable]) ?? variables[0] ?? 'the socket variable';
+                throw new Error(`cannot find the ${title} socket: ${missing} is not set`);
+            }
+            if (!live(socket))
+                throw new Error(`the ${title} socket is not live; run ./install.sh from a terminal in the running session`);
+            const backend = detectBackend(compositor.name, procNames);
+            // swaybg or hyprpaper next to awww: a warning, and the install goes on.
+            const warnings = coverWarnings(compositor.name, backend, procNames);
+            return {...ok({compositor: compositor.name, backend: backend.name, covers: coveringPrograms(backend, procNames)}),
+                stderr: warnings.map(text => `${NAME}: warning: ${text}`).join('\n')};
         }
         case 'startline':
             return ok(await startLineCommand({env, runner, readFile}, null, args));
@@ -143,16 +187,25 @@ export async function runCli(argv, {env, runner, procNames, readFile}) {
             if (saved?.backend !== backend.name)
                 throw new Error(`The saved wallpaper is from ${saved?.backend}, but ${backend.name} runs. Start ${saved?.backend} and try again.`);
             const {restored, skipped} = await backend.restore(runner, saved);
+            const cleared = await clearOwn(backend, runner, args.slice(1));
             const missing = Object.entries(skipped ?? {});
             if (missing.length > 0) {
                 const done = restored?.length ? `restored ${restored.join(', ')}; ` : '';
+                const map = cleared.length ? `; cleared the map from ${cleared.join(', ')}` : '';
                 throw new Error(`${done}saved wallpaper missing for ${missing.map(([output]) => output).join(', ')}: ` +
-                    `${missing.map(([, path]) => path).join(', ')}`);
+                    `${missing.map(([, path]) => path).join(', ')}${map}`);
             }
-            return ok({restored});
+            return ok({restored, cleared});
         }
+        case 'clear-own': {
+            const compositor = requireCompositor(env);
+            const backend = detectBackend(compositor.name, procNames);
+            return ok({cleared: await clearOwn(backend, runner, args)});
+        }
+        case 'disabled-pairs':
+            return {status: 0, stdout: [...BACKEND_DISABLED].map(pair => `${pair}\n`).join(''), stderr: ''};
         default:
-            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, startline-for <command>, banner-sizes, save or restore <file>.`);
+            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, startline-for <command>, banner-sizes, save, restore <file>, clear-own or disabled-pairs.`);
         }
     } catch (e) {
         return fail(messageOf(e));

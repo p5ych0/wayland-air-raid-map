@@ -111,6 +111,20 @@ hyprctl [hyprpaper] [wallpaper] [DP-3, $tmp/app/banner-1920x1080.png, cover]
 hyprctl [hyprpaper] [wallpaper] [DP-4, $tmp/app/banner.png, contain]" "$(calls)"
 mv "$tmp/monitors-two.txt" "$tmp/monitors.txt"
 
+# The install writes the pairs of BACKEND_DISABLED (backends/index.js) next to the
+# banner. failed.sh does not use a pair that is turned off: hyprpaper on Hyprland would
+# get the banner every 30 s, with flicker, over the wallpaper of the user.
+echo 'hyprland/hyprpaper' > "$tmp/app/disabled-pairs"
+run_failed "hyprpaper" "$tmp/app/banner.png" "${hypr_env[@]}"
+check "failed.sh skips hyprpaper while hyprland/hyprpaper is turned off" "0|" "$(cat "$tmp/code")|$(calls)"
+run_failed "awww-daemon hyprpaper" "$tmp/app/banner.png" "${hypr_env[@]}"
+check "failed.sh still uses awww while hyprland/hyprpaper is turned off" \
+    "awww [img] [--resize] [no] [--fill-color] [0e1722] [--transition-type] [none] [$tmp/app/banner.png]" "$(calls)"
+echo 'sway/awww' > "$tmp/app/disabled-pairs"
+run_failed "awww-daemon" "$tmp/app/banner.png" SWAYSOCK="$tmp/sway.sock"
+check "failed.sh skips awww on Sway while sway/awww is turned off" "0|" "$(cat "$tmp/code")|$(calls)"
+rm "$tmp/app/disabled-pairs"
+
 run_failed "hyprpaper" /b/banner.png SWAYSOCK="$tmp/sway.sock"
 check "failed.sh with hyprpaper on sway does nothing" "0|" "$(cat "$tmp/code")|$(calls)"
 
@@ -202,6 +216,18 @@ for line in Type=oneshot MemoryMax=300M MemorySwapMax=0 TimeoutStartSec=25s Succ
     'ExecStart=/usr/bin/gjs -m /app/updater/main.js'; do
     has "units have the limits (service)" "$svc" "$line"
 done
+# The run needs a compositor variable in the manager environment. Without one (a KDE
+# Plasma or GNOME session of the same user starts graphical-session.target too), systemd
+# skips the run: no GJS start, no failure, no OnFailure (spec 5.7). On the service, not on
+# the timer: the condition is checked at each start, so the next run after the start
+# command imports the variables works.
+svc_unit=$(printf '%s\n' "$svc" | awk '/^\[/ { section = $0; next } section == "[Unit]"')
+for line in 'ConditionEnvironment=|HYPRLAND_INSTANCE_SIGNATURE' 'ConditionEnvironment=|SWAYSOCK' \
+    'ConditionEnvironment=|NIRI_SOCKET'; do
+    has "the service [Unit] skips a run without a compositor" "$svc_unit" "$line"
+done
+check "the service has exactly 3 conditions" 3 "$(printf '%s\n' "$svc" | grep -c '^Condition')"
+check "the timer has no condition" 0 "$(printf '%s\n' "$timer" | grep -c '^Condition')"
 # The order only: the service does not pull in the failure unit.
 check "the service does not want or require the failure unit" 0 \
     "$(printf '%s\n' "$svc" | grep -cE '^(Wants|Requires|Requisite|BindsTo)=.*wayland-air-raid-map-failed\.service')"
