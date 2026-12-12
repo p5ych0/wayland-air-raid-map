@@ -431,6 +431,32 @@ check_true 'lua with a final return: the line is printed' grep -qxF "    $line" 
 check_true 'lua with a final return: no record' test ! -e "$state/start-line"
 check_true 'lua with a final return: no backup' test ! -e "$config.wayland-air-raid-map.bak"
 check_true 'lua with a final return: the timer starts' grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
+
+# lua_case <name> <config text>: an install with --add-start-line on that hyprland.lua.
+lua_case() {
+    new_case "$1"
+    config="$c/home/.config/hypr/hyprland.lua"
+    line="hl.on(\"hyprland.start\", function() hl.exec_cmd(\"$app/start\") end)"
+    mkdir -p "$(dirname "$config")"
+    printf '%s' "$2" > "$config"
+    cp "$config" "$c/original"
+    printf '%s' "$config" > "$c/startline.file"
+    printf '%s' "$line" > "$c/startline.line"
+    printf '%s' '-- added by wayland-air-raid-map' > "$c/startline.marker"
+    run_install --add-start-line
+}
+lua_case lua-multiline-return $'local gaps = 5\nreturn {\n    general = {gaps_in = gaps},\n}\n'
+check 'lua with a multiline final return: the file is not changed' "$(cat "$c/original")" "$(cat "$config")"
+check_true 'lua with a multiline final return: the message' \
+    grep -qF 'add it before the final return statement in ~/.config/hypr/hyprland.lua' "$c/out"
+lua_case lua-function-return $'local function gaps()\n    return 5\nend\nhl.config({general = {gaps_in = gaps()}})\n'
+check 'lua with an indented return in a function: the line is added' "$(cat "$c/original")
+-- added by wayland-air-raid-map
+$line" "$(cat "$config")"
+lua_case lua-comment-return $'--[[\nreturn {}\n]]\nhl.config({general = {gaps_in = 5}})\n'
+check 'lua with a return in a block comment: the line is added' "$(cat "$c/original")
+-- added by wayland-air-raid-map
+$line" "$(cat "$config")"
 config="$c/home/.config/sway/config"
 
 new_case backup-kept

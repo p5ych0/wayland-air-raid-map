@@ -317,13 +317,32 @@ adopt_left_pairs() {
     rm -f -- "$START_LEFT"
 }
 
-# ends_with_return <file.lua>: the last line that is not blank and not a -- comment
-# starts with return.
+# ends_with_return <file.lua>: a line outside the block comments starts with return,
+# with no indentation. A top-level return must be the last statement of a Lua chunk,
+# so that line starts the final statement, also when it spans more lines. A function
+# return with no indentation also matches: then the line is only printed, no harm.
 ends_with_return() {
     awk '
-        /^[ \t]*$/ || /^[ \t]*--/ { next }
-        { last = $0 }
-        END { exit !(last ~ /^[ \t]*return([^A-Za-z0-9_]|$)/) }' "$1"
+        { text = text $0 "\n" }
+        END {
+            # Remove each block comment --[[ ]], --[=[ ]=], ...; keep its newlines.
+            out = ""
+            while (match(text, /--\[=*\[/) > 0) {
+                closer = "]" substr(text, RSTART + 3, RLENGTH - 4) "]"
+                rest = substr(text, RSTART + RLENGTH)
+                stop = index(rest, closer)
+                out = out substr(text, 1, RSTART - 1)
+                if (stop == 0) { text = ""; break }
+                comment = substr(rest, 1, stop - 1)
+                gsub(/[^\n]/, "", comment)
+                out = out comment
+                text = substr(rest, stop + length(closer))
+            }
+            n = split(out text, lines, "\n")
+            for (i = 1; i <= n; i++)
+                if (lines[i] ~ /^return([^A-Za-z0-9_]|$)/) exit 0
+            exit 1
+        }' "$1"
 }
 
 # add_start_line <file> <marker> <line>: backs up the config and appends the marker
