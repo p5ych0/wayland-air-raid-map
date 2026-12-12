@@ -73,6 +73,18 @@ test('socketLive: no file, a regular file, a closed socket, a listening socket',
         removeTree(dir);
     }
 });
+test('socketLive: an error other than NOT_FOUND when it reads the file counts as live', () => {
+    const dir = GLib.dir_make_tmp('sock-XXXXXX');
+    try {
+        // A name of 300 bytes: lstat fails with ENAMETOOLONG (FILENAME_TOO_LONG), not ENOENT.
+        assertEqual(socketLive(`${dir}/${'n'.repeat(300)}`), true, 'a file name that is too long');
+        // A path through a regular file: lstat fails with ENOTDIR (NOT_DIRECTORY).
+        GLib.file_set_contents(`${dir}/file`, '');
+        assertEqual(socketLive(`${dir}/file/x.sock`), true, 'a path through a regular file');
+    } finally {
+        removeTree(dir);
+    }
+});
 test('socketLive: a full accept queue (WOULD_BLOCK) counts as live', () => {
     const dir = GLib.dir_make_tmp('sock-XXXXXX');
     const full = fullSocket(`${dir}/full.sock`);

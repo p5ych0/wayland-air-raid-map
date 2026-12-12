@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 import Gio from 'gi://Gio';
-import GLib from 'gi://GLib';
 import * as hyprland from './hyprland.js';
 import * as sway from './sway.js';
 import * as niri from './niri.js';
@@ -17,15 +16,17 @@ const S_IFMT = 0o170000, S_IFSOCK = 0o140000;
 // a Unix socket that refuses a connect: after a crash (for example SIGKILL) the
 // compositor does not delete its socket file. The connect does not block. Any other
 // answer counts as live: an accepted connect, a full accept queue (WOULD_BLOCK), no
-// permission, and a file that is not a socket (the unit tests use regular files).
+// permission, an error other than NOT_FOUND when the file is read, and a file that is
+// not a socket (the unit tests use regular files).
 export function socketLive(path) {
     let mode;
     try {
         mode = Gio.File.new_for_path(path).query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null)
             .get_attribute_uint32('unix::mode');
     } catch (e) {
-        if (e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)) return false;
-        return GLib.file_test(path, GLib.FileTest.EXISTS);
+        // Only a missing file is a dead socket. Any other error (for example a name that
+        // is too long) is not an answer that the compositor is gone.
+        return !e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND);
     }
     if ((mode & S_IFMT) !== S_IFSOCK) return true;
     const socket = Gio.Socket.new(Gio.SocketFamily.UNIX, Gio.SocketType.STREAM, Gio.SocketProtocol.DEFAULT);
