@@ -449,8 +449,22 @@ lua_case lua-multiline-return $'local gaps = 5\nreturn {\n    general = {gaps_in
 check 'lua with a multiline final return: the file is not changed' "$(cat "$c/original")" "$(cat "$config")"
 check_true 'lua with a multiline final return: the message' \
     grep -qF 'add it before the final return statement in ~/.config/hypr/hyprland.lua' "$c/out"
+# Without a parser, an indented return can be the final return of the chunk. So any
+# return outside comments declines the append; a false decline only prints the line.
 lua_case lua-function-return $'local function gaps()\n    return 5\nend\nhl.config({general = {gaps_in = gaps()}})\n'
-check 'lua with an indented return in a function: the line is added' "$(cat "$c/original")
+check 'lua with a return in a helper function: no append (the scope is not parsed)' "$(cat "$c/original")" "$(cat "$config")"
+lua_case lua-indented-final-return $'local M = {}\n    return M\n'
+check 'lua with an indented final return: no append' "$(cat "$c/original")" "$(cat "$config")"
+lua_case lua-return-after-semicolon $'local x = 1; return x\n'
+check 'lua with a return after a semicolon: no append' "$(cat "$c/original")" "$(cat "$config")"
+lua_case lua-return-after-semicolon-no-space $'local x = 1;return x\n'
+check 'lua with a return right after a semicolon: no append' "$(cat "$c/original")" "$(cat "$config")"
+lua_case lua-line-comment-return $'-- return {}\nhl.config({general = {gaps_in = 5}})  -- return later\n'
+check 'lua with a return only in -- comments: the line is added' "$(cat "$c/original")
+-- added by wayland-air-raid-map
+$line" "$(cat "$config")"
+lua_case lua-no-return $'hl.config({general = {gaps_in = 5}})\nlocal returned = 1\n'
+check 'lua with no return: the line is added' "$(cat "$c/original")
 -- added by wayland-air-raid-map
 $line" "$(cat "$config")"
 lua_case lua-comment-return $'--[[\nreturn {}\n]]\nhl.config({general = {gaps_in = 5}})\n'

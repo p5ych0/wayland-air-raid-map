@@ -317,10 +317,10 @@ adopt_left_pairs() {
     rm -f -- "$START_LEFT"
 }
 
-# ends_with_return <file.lua>: a line outside the block comments starts with return,
-# with no indentation. A top-level return must be the last statement of a Lua chunk,
-# so that line starts the final statement, also when it spans more lines. A function
-# return with no indentation also matches: then the line is only printed, no harm.
+# ends_with_return <file.lua>: a return statement appears outside the comments, at any
+# indentation. Without a parser, any return can be the final statement of the chunk,
+# and a line after it is a syntax error. A false match only prints the line. Strings
+# are not parsed: a -- inside a string can hide a return after it on that line.
 ends_with_return() {
     awk '
         { text = text $0 "\n" }
@@ -339,8 +339,10 @@ ends_with_return() {
                 text = substr(rest, stop + length(closer))
             }
             n = split(out text, lines, "\n")
-            for (i = 1; i <= n; i++)
-                if (lines[i] ~ /^return([^A-Za-z0-9_]|$)/) exit 0
+            for (i = 1; i <= n; i++) {
+                sub(/--.*/, "", lines[i])
+                if (lines[i] ~ /(^|[;[:space:]])return([^A-Za-z0-9_]|$)/) exit 0
+            }
             exit 1
         }' "$1"
 }
