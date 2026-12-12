@@ -81,7 +81,8 @@ async function startLineCommand({env, runner, readFile}, cmd = null) {
         managerEnv: forProgram ? await managerEnvironment(runner) : {},
         configText: '',
         home,
-        cmd: forProgram ? `${home}/.local/share/wayland-air-raid-map/start` : cmd,
+        // The same folder as APPDIR in install.sh.
+        cmd: forProgram ? `${env.XDG_DATA_HOME || `${home}/.local/share`}/wayland-air-raid-map/start` : cmd,
         configHome: env.XDG_CONFIG_HOME || `${home}/.config`,
         niriConfig: env.NIRI_CONFIG || '',
     };

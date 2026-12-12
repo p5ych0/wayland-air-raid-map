@@ -299,6 +299,11 @@ In ~/.config/sway/config, remove the "output * bg" line and add:
 Reload Sway, then run ./install.sh again.
 ```
 
+Note (install.sh, Task 10): the steps also start awww-daemon now, because
+`exec` lines run only at login. For Sway: `swaymsg reload`, then
+`swaymsg exec awww-daemon`. For Hyprland and niri: `pkill -x swaybg`, then
+`hyprctl dispatch exec awww-daemon` or `niri msg action spawn -- awww-daemon`.
+
 The script shows the line for the compositor and the config file of the user
 (section 4.2). It does not change the config. Before the update, the user
 can save the current picture with the same `awww img` command.

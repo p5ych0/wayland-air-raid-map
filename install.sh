@@ -16,12 +16,19 @@ STATEDIR=${XDG_STATE_HOME:-$HOME/.local/state}/$APP
 CACHE_HOME=${XDG_CACHE_HOME:-$HOME/.cache}
 CACHEDIR=$CACHE_HOME/$APP
 SAVED=$STATEDIR/saved-wallpaper.json
-# The record of a start line that --add-start-line added: line 1 is the config
-# file, line 2 is the line.
+# Where the uninstall keeps the saved wallpaper if it cannot put it back: outside
+# STATEDIR, which it deletes.
+KEPT=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-saved-wallpaper.json
+# The record of the start lines that --add-start-line added: pairs of lines, the
+# config file and then the line.
 START_RECORD=$STATEDIR/start-line
 MARKER="# added by $APP"
 TIMER=$APP.timer
 UNITS=("$APP.service" "$APP.timer" "$APP-failed.service")
+# The unit templates in systemd/.
+UNIT_SOURCES=("$APP.service.in" "$APP.timer" "$APP-failed.service.in")
+# The link that systemctl enable makes for the timer.
+WANTS_LINK=$UNITDIR/graphical-session.target.wants/$APP.timer
 # The files of the program in APPDIR. Not tests/ and docs/.
 PROGRAM=(core updater compositors backends failed.sh LICENSE)
 SWAYBG_PREFIX='swaybg is not supported'
@@ -127,11 +134,26 @@ cli() {
     "$GJS" -m "$SOURCE/updater/install-cli.js" "$@"
 }
 
-# json_get <json> <key>: the value of a key, or nothing if it is missing or null.
-json_get() {
+# json_fields <json> <key...>: the value of each key on one line, or nothing if it is
+# missing or null. Fails if the text is not a JSON object or a value has a newline.
+json_fields() {
     "$GJS" -c '
-        const value = JSON.parse(ARGV[0])[ARGV[1]];
-        print(value === undefined || value === null ? "" : String(value));' "$1" "$2"
+        const [text, ...keys] = ARGV;
+        const object = JSON.parse(text);
+        if (object === null || typeof object !== "object")
+            throw new Error("not a JSON object");
+        const values = keys.map(key => {
+            const value = object[key];
+            return value === undefined || value === null ? "" : String(value);
+        });
+        if (values.some(value => value.includes("\n")))
+            throw new Error("a value has a newline");
+        print(values.join("\n"));' "$@"
+}
+
+# json_get <json> <key>: the value of one key.
+json_get() {
+    json_fields "$1" "$2"
 }
 
 # The message for a compositor config change, for each compositor.
@@ -143,9 +165,10 @@ reload_text() {
     esac
 }
 
-# Step 4, swaybg runs: print the steps to change to awww (spec 5.6) and stop.
+# Step 4, swaybg runs: print the steps to change to awww (spec 5.6) and stop. The
+# config line starts awww-daemon at the next logins only, so a step starts it now.
 swaybg_steps() {
-    local json compositor file line present remove
+    local json compositor file line present
     json=$(cli startline-for awww-daemon) || die "cannot find the config file for the awww-daemon line"
     compositor=$(json_get "$json" compositor)
     file=$(json_get "$json" file)
@@ -154,27 +177,36 @@ swaybg_steps() {
     {
         echo 'swaybg is not supported: it cannot change the picture without a restart.'
         echo 'Use awww instead:'
+        echo '1. Install awww:'
         if [ "$(os_family)" = arch ]; then
             echo '    sudo pacman -S --needed awww'
         else
             echo '    awww is not packaged; see https://codeberg.org/LGFae/awww'
         fi
         if [ "$compositor" = sway ]; then
-            remove='the "output * bg" line'
+            printf '2. In %s, remove the "output * bg" line or comment it out.' "$(show_path "$file")"
         else
-            remove='the line that starts swaybg'
+            printf '2. In %s, remove the line that starts swaybg.' "$(show_path "$file")"
         fi
         if [ "$present" = true ]; then
-            echo "In $(show_path "$file"), remove $remove. The file already starts awww-daemon."
+            echo ' The file already starts awww-daemon at each login.'
         else
-            echo "In $(show_path "$file"), remove $remove and add:"
+            echo ' Add this line, so that awww-daemon starts at each login:'
             echo "    $line"
         fi
-        if [ "$compositor" = sway ]; then
-            echo 'Reload Sway, then run ./install.sh again.'
-        else
-            echo 'Log out and log in again, then run ./install.sh again.'
-        fi
+        echo '3. Stop swaybg and start awww-daemon now:'
+        case $compositor in
+            sway)
+                echo '    swaymsg reload'
+                echo '    swaymsg exec awww-daemon' ;;
+            hyprland)
+                echo '    pkill -x swaybg'
+                echo '    hyprctl dispatch exec awww-daemon' ;;
+            *)
+                echo '    pkill -x swaybg'
+                echo '    niri msg action spawn -- awww-daemon' ;;
+        esac
+        echo '4. Run ./install.sh again.'
     } >&2
     exit 1
 }
@@ -204,6 +236,15 @@ backup_path() {
     printf '%s\n' "$path"
 }
 
+# record_has <file> <line>: the record has this pair.
+record_has() {
+    [ -f "$START_RECORD" ] || return 1
+    FILE=$1 LINE=$2 awk '
+        NR % 2 == 1 { file = $0; next }
+        file == ENVIRON["FILE"] && $0 == ENVIRON["LINE"] { found = 1 }
+        END { exit !found }' "$START_RECORD"
+}
+
 # add_start_line <file> <line>: backs up the config and appends the marker and the line.
 # A missing config is not created: the compositor would then read only this line and
 # lose its default config (for Sway, /etc/sway/config with all key bindings).
@@ -218,11 +259,6 @@ add_start_line() {
     [[ $file == /* ]] || { warn "the config path is not absolute: $file"; return 1; }
     backup=$(backup_path "$file")
     cp -- "$file" "$backup" || { warn "cannot write the backup $backup"; return 1; }
-    mkdir -p "$STATEDIR"
-    if ! { printf '%s\n%s\n' "$file" "$line" > "$START_RECORD.tmp" && mv "$START_RECORD.tmp" "$START_RECORD"; }; then
-        warn "cannot write $START_RECORD"
-        return 1
-    fi
     # A last line without a newline stays a line of its own.
     newline=
     if [ -s "$file" ] && [ -n "$(tail -c 1 -- "$file")" ]; then
@@ -230,29 +266,36 @@ add_start_line() {
     fi
     if ! printf '%s%s\n%s\n' "$newline" "$MARKER" "$line" >> "$file"; then
         warn "cannot add the start line to $file"
-        rm -f "$START_RECORD"
         return 1
+    fi
+    if ! record_has "$file" "$line" &&
+        ! { mkdir -p "$STATEDIR" && printf '%s\n%s\n' "$file" "$line" >> "$START_RECORD"; }; then
+        warn "cannot write $START_RECORD: the uninstall cannot remove the start line from $file"
     fi
     echo "Added the start line to $(show_path "$file")."
     echo "Backup of the old file: $(show_path "$backup")"
 }
 
 # Step 8: the start line (spec 5.8). A failure here does not stop the install:
-# the timer starts now in any case.
+# the timer starts now in any case. The caller ignores the status.
 start_line() {
-    local add=$1 compositor=$2 json needed file line
-    if ! json=$(cli startline); then
-        warn "cannot find out if a start line is necessary"
+    local add=$1 compositor=$2 json fields needed reason file line present
+    local -a values
+    if ! json=$(cli startline) || ! fields=$(json_fields "$json" needed reason file line present); then
+        warn "cannot find out if a start line is necessary: the map starts now, but maybe not at the next login"
         return 0
     fi
-    needed=$(json_get "$json" needed)
-    if [ "$needed" != true ]; then
-        echo "No start line is necessary: $(json_get "$json" reason)."
+    mapfile -t values <<< "$fields"
+    needed=${values[0]:-} reason=${values[1]:-} file=${values[2]:-} line=${values[3]:-} present=${values[4]:-}
+    if [ "$needed" = false ]; then
+        echo "No start line is necessary: $reason."
         return 0
     fi
-    file=$(json_get "$json" file)
-    line=$(json_get "$json" line)
-    if [ "$(json_get "$json" present)" = true ]; then
+    if [ "$needed" != true ] || [ -z "$file" ] || [ -z "$line" ]; then
+        warn "the start line result is not complete: the map starts now, but maybe not at the next login"
+        return 0
+    fi
+    if [ "$present" = true ]; then
         echo "The start line is already in $(show_path "$file")."
         return 0
     fi
@@ -356,7 +399,7 @@ install_program() {
 install_units() {
     local unit name
     mkdir -p "$UNITDIR"
-    for unit in "$SOURCE"/systemd/*; do
+    for unit in "${UNIT_SOURCES[@]/#/$SOURCE/systemd/}"; do
         name=$(basename "${unit%.in}")
         sed -e "s|@GJS@|$GJS|g" -e "s|@APPDIR@|$APPDIR|g" \
             -e "s|@XDG_CACHE_HOME@|${CACHE_HOME//%/%%}|g" "$unit" > "$UNITDIR/$name.tmp"
@@ -399,7 +442,7 @@ install_app() {
     save_wallpaper
     install_program
     install_units
-    start_line "$add" "$compositor"
+    start_line "$add" "$compositor" || warn "the start line step failed"
     systemctl --user start "$TIMER"
     timer_stopped=0
     installed=1
@@ -419,13 +462,10 @@ reset_failed() {
     done < <(systemctl --user reset-failed "$@" 2>&1)
 }
 
-# Removes the marker line and the start line after it, once, and nothing else.
+# remove_start_line <file> <line>: removes the marker line and the start line after
+# it, once, and nothing else.
 remove_start_line() {
-    local file line target temporary
-    { IFS= read -r file && IFS= read -r line; } < "$START_RECORD" || {
-        warn "$START_RECORD is damaged: remove the start line by hand"
-        return 0
-    }
+    local file=$1 line=$2 target temporary
     if [ ! -f "$file" ]; then
         warn "$file is not found: the start line is not removed"
         return 0
@@ -456,22 +496,56 @@ remove_start_line() {
     echo "Removed the start line from $(show_path "$file")."
 }
 
+# Removes each pair of the record. fd 3: the commands in the loop cannot read the record.
+remove_start_lines() {
+    local file line
+    while IFS= read -r -u 3 file; do
+        if ! IFS= read -r -u 3 line; then
+            warn "$START_RECORD ends after the file $file: remove its start line by hand"
+            break
+        fi
+        remove_start_line "$file" "$line"
+    done 3< "$START_RECORD"
+}
+
+# Puts back the saved wallpaper. If that fails, the saved file stays in KEPT.
+restore_wallpaper() {
+    if [ ! -f "$SAVED" ]; then
+        echo "Nothing to restore: no saved wallpaper."
+        return 0
+    fi
+    # The message of install-cli.js is not shown: the lines below tell what to do.
+    if GJS=$(command -v gjs) && cli restore "$SAVED" > /dev/null 2>&1; then
+        echo "Restored the saved wallpaper."
+        return 0
+    fi
+    echo "$RESTORE_FAILED"
+    if mv -f -- "$SAVED" "$KEPT"; then
+        echo "The saved wallpaper is in $(show_path "$KEPT")."
+    else
+        warn "cannot keep the saved wallpaper in $KEPT"
+    fi
+}
+
 uninstall_app() {
     local unit unit_cache=
     # Stop the timer first: a run after the restore would set the map again.
-    systemctl --user disable --now "$TIMER" || warn "cannot stop $TIMER"
-    # A run that fails while it stops queues the failure unit (OnFailure=). So stop the
-    # failure unit in a later call than the service: its wallpaper command cannot
-    # come after the restore below.
-    systemctl --user stop "$APP.service" || warn "cannot stop $APP.service"
-    systemctl --user stop "$APP-failed.service" || warn "cannot stop $APP-failed.service"
+    if [ -e "$UNITDIR/$TIMER" ]; then
+        systemctl --user disable --now "$TIMER" || warn "cannot stop $TIMER"
+        # A run that fails while it stops queues the failure unit (OnFailure=). So stop
+        # the failure unit in a later call than the service: its wallpaper command
+        # cannot come after the restore below.
+        systemctl --user stop "$APP.service" || warn "cannot stop $APP.service"
+        systemctl --user stop "$APP-failed.service" || warn "cannot stop $APP-failed.service"
+    else
+        # Not installed, or the unit files are gone: stop what can still run, quietly.
+        systemctl --user stop "$TIMER" "$APP.service" "$APP-failed.service" 2>/dev/null || true
+    fi
     reset_failed "$APP.service" "$APP-failed.service"
 
-    if ! GJS=$(command -v gjs) || ! cli restore "$SAVED" > /dev/null; then
-        echo "$RESTORE_FAILED"
-    fi
+    restore_wallpaper
     if [ -f "$START_RECORD" ]; then
-        remove_start_line
+        remove_start_lines
     fi
 
     # The service writes its cache to the XDG_CACHE_HOME of its unit. The shell of the
@@ -484,6 +558,8 @@ uninstall_app() {
     for unit in "${UNITS[@]}"; do
         rm -f "$UNITDIR/$unit"
     done
+    # disable --now removes this link; it can stay if systemctl failed.
+    rm -f "$WANTS_LINK"
     rm -rf "$APPDIR" "$NEW" "$OLD" "$CACHEDIR" "$STATEDIR"
     # Only an absolute path: a damaged line must not delete a folder below the current one.
     if [[ $unit_cache == /* ]]; then

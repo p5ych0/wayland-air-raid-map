@@ -233,4 +233,19 @@ test('cli startline-for without a command fails', async () => {
     assertEqual(r.stderr.includes('startline-for'), true);
 });
 
+test('cli startline uses XDG_DATA_HOME for the start command, in the line and the present check', async () => {
+    const table = [[/is-active/, {status: 3, stdout: 'inactive\n'}], [/show-environment/, {stdout: ''}]];
+    const custom = '/data/wayland-air-raid-map/start';
+    const missing = await runCli(['startline'], opts({SWAYSOCK: '/s', HOME, XDG_DATA_HOME: '/data'}, table));
+    assertDeepEqual(out(missing), {needed: true, file: `${HOME}/.config/sway/config`, line: `exec ${custom}`, present: false});
+    const present = await runCli(['startline'], opts({SWAYSOCK: '/s', HOME, XDG_DATA_HOME: '/data'}, table,
+        {readFile: () => `exec ${custom}\n`}));
+    assertEqual(out(present).present, true);
+    const defaultPath = await runCli(['startline'], opts({SWAYSOCK: '/s', HOME, XDG_DATA_HOME: '/data'}, table,
+        {readFile: () => `exec ${CMD}\n`}));
+    assertEqual(out(defaultPath).present, false, 'the line for ~/.local/share is not the installed program');
+    const empty = await runCli(['startline'], opts({SWAYSOCK: '/s', HOME, XDG_DATA_HOME: ''}, table));
+    assertEqual(out(empty).line, `exec ${CMD}`);
+});
+
 run();
