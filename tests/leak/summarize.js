@@ -43,7 +43,9 @@
 //   mean peak per 100 runs (the trend is the common slope of a least-squares fit with one
 //   intercept for each kind of run: "drew", when the pictures differ from the run before
 //   as in the picture-change rule, and "did not draw"; with a kind of fewer than 2 runs,
-//   the single line of all runs; an INFO line gives the slope of each kind);
+//   the single line of all runs; an INFO line gives the slope of each kind); each kind
+//   with at least 100 runs: its own MemoryPeak trend is less than 1 % of its own mean
+//   peak per 100 runs (a kind with fewer runs is information only);
 //   the CPU time of all runs is less than 1 % of the time;
 //   journal.txt has lines. Each run that did not succeed is a REVIEW line: its cause
 //   must be known. REVIEW does not change the exit status.
@@ -94,7 +96,7 @@ function slope(xs, ys) {
 
 // The least-squares slope of y over x with one intercept for each kind (kinds[i] is the
 // kind of point i) and one common slope. With a kind of fewer than 2 points, the slope
-// is the single line of all points. Returns {common, kinds: Map kind -> {count, slope}}.
+// is the single line of all points. Returns {common, kinds: Map kind -> {count, mean, slope}}.
 function kindSlope(xs, ys, kinds) {
     const groups = new Map();
     xs.forEach((x, i) => {
@@ -103,7 +105,7 @@ function kindSlope(xs, ys, kinds) {
         groups.get(kinds[i]).ys.push(ys[i]);
     });
     const each = new Map([...groups].map(([kind, g]) =>
-        [kind, {count: g.xs.length, slope: g.xs.length >= 2 ? slope(g.xs, g.ys) : NaN}]));
+        [kind, {count: g.xs.length, mean: mean(g.ys), slope: g.xs.length >= 2 ? slope(g.xs, g.ys) : NaN}]));
     if (groups.size < 2 || [...groups.values()].some(g => g.xs.length < 2))
         return {common: slope(xs, ys), kinds: each, single: true};
     let num = 0, den = 0;
@@ -390,6 +392,15 @@ function runChecks(role, final) {
     else
         verdict(Math.abs(trend) < meanPeak / 100,
             `${role.name}: the MemoryPeak trend is less than 1 % of the mean peak per 100 runs`);
+    // The common slope gives a leak in one kind only the weight of that kind. So a kind
+    // with 100 runs or more also gets its own verdict, against its own mean peak.
+    for (const [kind, k] of fit ? fit.kinds : []) {
+        if (k.count >= MIN_TREND_RUNS)
+            verdict(Math.abs(k.slope * 100) < k.mean / 100,
+                `${role.name}: the MemoryPeak trend of the runs that ${kind === 'drew' ? 'drew' : 'did not draw'} ` +
+                `is less than 1 % of their mean peak per 100 runs (${k.count} runs, ` +
+                `${fixed(k.slope * 100, 2)} MB per 100 runs, mean ${fixed(k.mean)} MB)`);
+    }
     // The first runs download the boundaries: while the soak runs, the share waits for 100 runs.
     if (!final && runs.length < MIN_TREND_RUNS)
         pendingLine(`${role.name}: the CPU share of the runs waits for ${MIN_TREND_RUNS} runs (${runs.length} so far)`);

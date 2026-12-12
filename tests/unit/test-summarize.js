@@ -351,6 +351,7 @@ test('a MemoryPeak leak of 2 % of the mean per 100 runs in the runs that draw fa
     const line = kindLine(result);
     assertTrue(line.includes('drew 360 runs: +1.00 MB per 100 runs') &&
         line.includes('did not draw 120 runs: +0.00 MB per 100 runs'), line);
+    assertEqual(verdictOf(result, DREW_TREND), 'FAIL');
     assertEqual(result.status, 1, 'exit status');
 });
 
@@ -361,6 +362,37 @@ test('a MemoryPeak leak in the runs that do not draw fails check 4', () => {
     assertTrue(trendLine(result).startsWith(`  peak trend: ${(3 * (1 - drewWeight(480))).toFixed(2)} MB per 100 runs`),
         trendLine(result));
     assertEqual(result.status, 1, 'exit status');
+});
+
+const DREW_TREND = 'sway-updater: the MemoryPeak trend of the runs that drew is less than 1 % of their mean peak';
+const IDLE_TREND = 'sway-updater: the MemoryPeak trend of the runs that did not draw is less than 1 % of their mean peak';
+
+test('a kind with 100 runs or more gets its own MemoryPeak trend verdict: a leak only in the runs that do not draw fails', () => {
+    // 0.4 MB per 100 runs in the 120 runs that do not draw: about 1.4 % of their mean
+    // (29.5 MB), but less than 1 % of the mean of all runs. The common slope is about 0.09.
+    const result = soak({updater: {drew: MIX_DREW, peak: twoLevels({idleLeak: 0.4})}, control: {setEvery: 40}});
+    assertEqual(verdictOf(result, PEAK_TREND), 'PASS');
+    assertEqual(verdictOf(result, DREW_TREND), 'PASS');
+    assertEqual(verdictOf(result, IDLE_TREND), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+    // A fall is also a trend: abs() of the slope.
+    const falling = soak({updater: {drew: MIX_DREW, peak: twoLevels({idleLeak: -0.4})}, control: {setEvery: 40}});
+    assertEqual(verdictOf(falling, PEAK_TREND), 'PASS');
+    assertEqual(verdictOf(falling, IDLE_TREND), 'FAIL');
+    const flat = soak({updater: {drew: MIX_DREW, peak: twoLevels()}, control: {setEvery: 40}});
+    assertEqual(verdictOf(flat, DREW_TREND), 'PASS');
+    assertEqual(verdictOf(flat, IDLE_TREND), 'PASS');
+    // A kind with fewer than 100 runs is an INFO line only: 1 run, or 48 runs with the same
+    // leak, that do not draw.
+    const one = soak({updater: {changeEvery: 1, drew: n => n !== 1, peak: n => (n === 1 ? 29 : 57) * MB}});
+    assertEqual(verdictOf(one, DREW_TREND), 'PASS');
+    assertTrue(!one.lines.some(line => line.includes('the runs that did not draw is less')), one.output);
+    const few = n => n % 10 !== 5;
+    const some = soak({updater: {changeEvery: 1, drew: few,
+        peak: n => Math.round(MB * (few(n) ? 57 : 29 + 0.4 * (n + 1) / 100))}});
+    assertTrue(kindLine(some).includes('did not draw 48 runs'), kindLine(some));
+    assertEqual(verdictOf(some, DREW_TREND), 'PASS');
+    assertTrue(!some.lines.some(line => line.includes('the runs that did not draw is less')), some.output);
 });
 
 test('with one kind of run, or a kind with 1 run, the MemoryPeak trend is the single line of all runs', () => {
