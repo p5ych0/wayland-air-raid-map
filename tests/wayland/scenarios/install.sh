@@ -13,10 +13,10 @@
 
 install_start_line() {
     local expected
-    expected="Add this line to ~/.config/sway/config, then reload Sway:
+    expected="Add this line to ~/.config/sway/config. It starts the map at each login (the timer runs now):
     exec $TEST_HOME/.local/share/$APP/start"
     ! grep -q '^No start line is necessary' "$OUT/install.stdout" &&
-        [ "$(grep -A1 -xF 'Add this line to ~/.config/sway/config, then reload Sway:' "$OUT/install.stdout")" = "$expected" ]
+        [ "$(grep -A1 -xF 'Add this line to ~/.config/sway/config. It starts the map at each login (the timer runs now):' "$OUT/install.stdout")" = "$expected" ]
 }
 
 install_run() {

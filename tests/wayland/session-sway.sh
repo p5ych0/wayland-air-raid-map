@@ -27,16 +27,22 @@
 #   user_systemctl, user_journal   systemctl --user, journalctl --user --no-pager of tester
 #   start_session [<config line> ...]
 #                                  log in: start Sway with the config, wait for awww
-#   stop_session                   log out: SIGTERM to Sway, wait until it is gone
+#   stop_session                   log out: SIGTERM to Sway, wait until it is gone (10 s;
+#                                  fails after that)
 #   sway_running                   true if the Sway of the session runs
 #   swaymsg_ <args ...>            swaymsg in the session
 #   screenshot <output> <file>     grim -o <output>, saved to <file>
 #   shown <output>                 the file that awww shows on the output (awww query)
+#   awww_outputs                   "<name> <W>x<H>@<scale>" (logical size) for each output
+#                                  of awww-daemon
+#   wait_awww <"<name> <W>x<H>@<scale>" ...>
+#                                  waits until awww-daemon has these outputs (10 s)
 #   prop <unit> <property>, invocation <unit>
 #   wait_run <unit> <old invocation> <seconds>
 #                                  waits for a run that is not <old invocation> to end;
 #                                  prints its record line (also in $OUT/runs.txt)
-#   wait_idle                      waits until no run of the service is active
+#   wait_idle                      waits until no run of the service is active (30 s;
+#                                  fails after that; force_run then fails)
 #   force_run                      starts one run of the service now, waits for its end,
 #                                  exits with the status of the run, prints one line
 #   ensure_installed               installs the program if it is not installed
@@ -174,7 +180,10 @@ wait_idle() {
 # status of systemctl start is then the result. Prints one line (also in $OUT/runs.txt).
 force_run() {
     local code=0 started
-    wait_idle
+    if ! wait_idle; then
+        echo "$SERVICE forced status=timeout: a run stays activating for 30 s" | tee -a "$OUT/runs.txt"
+        return 1
+    fi
     started=$(date +%s%3N)
     user_systemctl start "$SERVICE" 2> /dev/null || code=$?
     echo "$SERVICE forced status=$code ms=$(($(date +%s%3N) - started))" | tee -a "$OUT/runs.txt"
@@ -205,6 +214,30 @@ screenshot() {
 # shown <output>: the file that awww shows on the output, from the text form of awww query.
 shown() {
     in_session awww query | sed -n "s|^\(.*: \)\{0,1\}$1: .*currently displaying: image: \(.*\)$|\2|p" | tail -n 1
+}
+
+# The outputs of awww-daemon: "<name> <W>x<H>@<scale>", sorted. The size is in logical
+# pixels after rotation (awww 0.12.1: 3840x2160 at scale 2 is 1920x1080@2). awww query
+# lines are "[<namespace>: ]<name>: <W>x<H>, scale: <s>, currently displaying: ...".
+awww_outputs() {
+    in_session awww query |
+        sed -n 's|^\(.*: \)\{0,1\}\([^ :]*\): \([0-9]*x[0-9]*\), scale: \([0-9.]*\),.*|\2 \3 \4|p' |
+        awk '{ printf "%s %s@%g\n", $1, $2, $3 }' | sort
+}
+
+# wait_awww <"<name> <W>x<H>@<scale>" ...>: waits until awww-daemon has these outputs,
+# with these logical sizes and scales, and no others. Sway sends a new output size to awww-daemon after swaymsg ends.
+# Deadline 10 s.
+wait_awww() {
+    local i want got
+    want=$(printf '%s\n' "$@" | sort)
+    for ((i = 0; i < 40; i++)); do
+        got=$(awww_outputs)
+        [ "$got" = "$want" ] && return 0
+        sleep 0.25
+    done
+    echo "#   awww outputs after 10 s: $(tr '\n' ',' <<< "$got") (expected: $(tr '\n' ',' <<< "$want"))"
+    return 1
 }
 
 sway_running() {
@@ -257,10 +290,14 @@ stop_session() {
     sway_running || return 0
     kill -TERM "$SWAY_PID"
     for ((i = 0; i < 100; i++)); do
-        [ "$(prop test-sway.service ActiveState)" != active ] && ! kill -0 "$SWAY_PID" 2> /dev/null && break
+        if [ "$(prop test-sway.service ActiveState)" != active ] && ! kill -0 "$SWAY_PID" 2> /dev/null; then
+            SWAY_PID=
+            return 0
+        fi
         sleep 0.1
     done
-    SWAY_PID=
+    echo "# Sway (pid $SWAY_PID) does not stop in 10 s after SIGTERM" >&2
+    return 1
 }
 
 # The known wallpaper, set as a user does before the install.
@@ -323,8 +360,9 @@ setup() {
     mkdir -p "$FIXTURE"
     fixture same || return 1
     systemd-run --quiet --unit=test-fixture gjs -m /repo/tests/lib/fixture-server.js "$PORT" "$FIXTURE" || return 1
-    for ((i = 0; i < 40; i++)); do
+    for ((i = 0; ; i++)); do
         (exec 5<> "/dev/tcp/127.0.0.1/$PORT") 2> /dev/null && break
+        [ $i -lt 40 ] || { echo "# the fixture server does not listen on port $PORT in 10 s" >&2; return 1; }
         sleep 0.25
     done
     # The updater gets its data from the fixture server, not from NEPTUN (net.js).

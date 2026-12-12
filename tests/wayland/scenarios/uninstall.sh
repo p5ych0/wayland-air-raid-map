@@ -72,7 +72,7 @@ check "the program is installed" ensure_installed
 # Log out first if the session runs. Wait until its timer stops: a run with the
 # variables of the old session must not stop the timer of the new session.
 if sway_running; then
-    stop_session
+    check "log out of the old session (Sway stops after SIGTERM)" stop_session
     check "the old session ended, and its timer stopped" uninstall_timer_inactive
 fi
 check "log in again with the start line in the Sway config" \

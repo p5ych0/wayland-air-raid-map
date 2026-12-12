@@ -12,13 +12,38 @@
 # and stops the timer. No run fails, and the failure unit does not run.
 # Files: session-end-TERM-journal.txt, session-end-KILL-journal.txt.
 
+# session_end_timer_stops <end ms>: the timer is inactive within 35 s on the wall clock
+# from <end ms> (date +%s%3N at the signal to Sway). Prints the measured time.
 session_end_timer_stops() {
-    local i
-    for ((i = 0; i < 140; i++)); do
-        [ "$(user_systemctl is-active "$TIMER")" = inactive ] && { echo "#   timer inactive after $((i / 4)) s"; return 0; }
+    local now state
+    while :; do
+        state=$(user_systemctl is-active "$TIMER")
+        now=$(date +%s%3N)
+        if [ "$state" = inactive ]; then
+            echo "#   timer inactive $(session_end_seconds $((now - $1))) s after the signal"
+            [ $((now - $1)) -le 35000 ]
+            return
+        fi
+        [ $((now - $1)) -le 35000 ] || break
         sleep 0.25
     done
-    echo "#   timer state: $(user_systemctl is-active "$TIMER")"
+    echo "#   timer state $state $(session_end_seconds $((now - $1))) s after the signal"
+    return 1
+}
+
+session_end_seconds() {
+    printf '%d.%03d' $(($1 / 1000)) $(($1 % 1000))
+}
+
+# Sway is gone: test-sway.service is not active and the process does not exist.
+# Deadline 10 s.
+session_end_sway_gone() {
+    local i
+    for ((i = 0; i < 40; i++)); do
+        [ "$(prop test-sway.service ActiveState)" != active ] && ! kill -0 "$1" 2> /dev/null && return 0
+        sleep 0.25
+    done
+    echo "#   test-sway.service: $(prop test-sway.service ActiveState) 10 s after SIGKILL"
     return 1
 }
 
@@ -54,22 +79,22 @@ session_end_one_run() {
 
 # session_end_case <TERM | KILL>
 session_end_case() {
-    local signal=$1 since socket=$SWAYSOCK
+    local signal=$1 since socket=$SWAYSOCK ended pid=$SWAY_PID
     check "$signal: the timer is active before the end of the session" test "$(user_systemctl is-active "$TIMER")" = active
     check "$signal: a timer run of the session exits 0" session_end_one_run
     # journalctl --since has whole seconds: it can show some lines of the run before.
     since=$(date +%s)
+    ended=$(date +%s%3N)
     if [ "$signal" = TERM ]; then
-        stop_session
+        check "TERM: Sway stops after SIGTERM" stop_session
         check "TERM: Sway is gone, and its socket too" test ! -e "$socket"
     else
-        kill -KILL "$SWAY_PID"
-        sleep 1
-        check "KILL: Sway is gone, and its socket file stays" \
-            test -S "$socket" -a "$(prop test-sway.service ActiveState)" != active
+        kill -KILL "$pid"
+        check "KILL: Sway is gone" session_end_sway_gone "$pid"
+        check "KILL: the socket file of Sway stays" test -S "$socket"
         SWAY_PID=
     fi
-    check "$signal: within 35 s the timer is inactive" session_end_timer_stops
+    check "$signal: within 35 s the timer is inactive" session_end_timer_stops "$ended"
     check "$signal: journalctl --user: the units of the program" session_end_journal "$signal" "$since"
     check "$signal: the journal has 'the session ended'" grep -q 'the session ended' "$OUT/session-end-$signal-journal.txt"
     check "$signal: no run failed, and the failure unit did not run" session_end_failed "$signal"

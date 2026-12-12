@@ -11,6 +11,10 @@
 //   drawn-band <png> <rows>       -> exit 0 if the rows 0 .. rows-1 have a pixel that is
 //                                    not the background color (something covers the
 //                                    wallpaper there, for example a status bar)
+//   fill-box <png> <scale>        -> exit 0 if the red fill of the map square (#cf4655)
+//                                    does not touch an edge of the picture, and the
+//                                    center of its bounding box is within 2 px of the
+//                                    center of the map area; prints one "#" line
 //   state <state.json> <key...>   -> the JSON of the value at the key path (null if none)
 //   outputs <get_outputs.json>    -> "<name> <W>x<H>@<scale> <x> <y>" for each active output
 //   bar-zone <outputs.json> <workspaces.json>
@@ -24,6 +28,7 @@ import {syntheticCollection} from '../lib/fixtures.js';
 import {pixelReaderFromPath} from '../lib/pixels.js';
 
 const BACKGROUND = [0x0e, 0x17, 0x22];
+const RED = [0xcf, 0x46, 0x55];
 
 function size(path) {
     const [format, width, height] = GdkPixbuf.Pixbuf.get_file_info(path);
@@ -80,6 +85,48 @@ case 'drawn-band': {
     }
     break;
 }
+case 'fill-box': {
+    // The bounding box of the rows and the columns in which at least half as many
+    // pixels have the red fill as in the fullest one: the square. A small red mark (the
+    // legend dot) and the markers and the label in the square do not move it.
+    const [width, height] = size(args[0]);
+    const scale = Number(args[1]);
+    const at = pixelReaderFromPath(args[0]);
+    const rows = new Array(height).fill(0), columns = new Array(width).fill(0);
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            if (near(at(x, y), RED, 12)) {
+                rows[y]++;
+                columns[x]++;
+            }
+        }
+    }
+    const span = counts => {
+        const half = Math.max(...counts) / 2;
+        return [counts.findIndex(c => c > 0 && c >= half), counts.findLastIndex(c => c > 0 && c >= half)];
+    };
+    const [x0, x1] = span(columns), [y0, y1] = span(rows);
+    if (x0 < 0 || y0 < 0) {
+        print('# no red fill');
+        status = 1;
+        break;
+    }
+    // Margins: the pixels between the box and each edge. 0 means that the fill touches
+    // the edge, so it can be cut: each margin must be at least 1.
+    const margins = [x0, y0, width - 1 - x1, height - 1 - y1];
+    const center = [(x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2];
+    // mapTransform centers the map horizontally, and vertically in the logical rows
+    // 65 .. h-35 (65 + (h - 100 - map height) / 2): 15 logical rows below the center of
+    // the output. Here the square is the whole map (tests/lib/fixtures.js).
+    const expected = [width / 2, height / 2 + 15 * scale];
+    const off = center.map((v, k) => Math.abs(v - expected[k]));
+    const ok = margins.every(m => m >= 1) && off.every(d => d <= 2);
+    print(`# ${width}x${height}@${scale}: box x ${x0}..${x1}, y ${y0}..${y1}; margins left ${margins[0]}, ` +
+        `top ${margins[1]}, right ${margins[2]}, bottom ${margins[3]}; center (${center}), expected ` +
+        `(${expected}), off (${off})${ok ? '' : ': FAIL'}`);
+    if (!ok) status = 1;
+    break;
+}
 case 'outputs': {
     // From `swaymsg -r -t get_outputs`: one line for each active output, with the size
     // that compositors/sway.js gives (physical, after rotation):
@@ -109,7 +156,7 @@ case 'state': {
     break;
 }
 default:
-    printerr('usage: probe.js size|pixel|point|clear-band|drawn-band|state|outputs|bar-zone ...');
+    printerr('usage: probe.js size|pixel|point|clear-band|drawn-band|fill-box|state|outputs|bar-zone ...');
     status = 2;
 }
 System.exit(status);

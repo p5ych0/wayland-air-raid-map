@@ -5,7 +5,8 @@
 # AIR_RAID_MAP_LABEL_MODE=updated. The fixture server sends a red and a yellow alert
 # in turn, so each run draws the square of the map in the other color.
 # During each update, a sampler takes a 1x1 screenshot (grim -g) of a point inside
-# the square every 50 ms: from 0.2 s before the run starts until 1 s after it ends.
+# the square every 50 ms: from before the run starts (the run starts after the first
+# sample, which must come within 5 s) until 1 s after the run ends.
 # Pass criteria of spec 5.6, for each update:
 #   - the new color appears within 2 s after the updater wrote the picture (the time
 #     of the picture file);
@@ -40,6 +41,16 @@ flicker_sampler() {
         done' sh "$2" "$3,$4 1x1" > "$1"
 }
 
+# flicker_first_sample <samples>: waits until the sampler wrote its first line. Deadline 5 s.
+flicker_first_sample() {
+    local i
+    for ((i = 0; i < 100; i++)); do
+        [ -s "$1" ] && return 0
+        sleep 0.05
+    done
+    return 1
+}
+
 # flicker_judge <samples> <written ms>: prints "pass|fail <details>".
 flicker_judge() {
     awk -v red="$flicker_red" -v yellow="$flicker_yellow" -v written="$2" '
@@ -65,7 +76,12 @@ flicker_update() {
     local i=$1 samples=$flicker_dir/$1.txt stop=$flicker_dir/$1.stop pid code=0 written verdict started
     flicker_sampler "$samples" "$stop" "${flicker_point% *}" "${flicker_point#* }" &
     pid=$!
-    sleep 0.2
+    if ! flicker_first_sample "$samples"; then
+        as_user_bare touch "$stop"
+        wait "$pid"
+        echo "$i fail no-sample-in-5-s" >> "$OUT/flicker.txt"
+        return 1
+    fi
     # systemd refuses a 6th start of a unit in 10 s (StartLimitBurst=5), fails the unit
     # and starts the failure unit. The timer starts a run every 30 s, so keep the forced
     # starts at least 2.1 s apart.
@@ -102,7 +118,7 @@ flicker_all() {
 
 flicker_setup() {
     swaymsg_ 'output HEADLESS-1 enable pos 0 0 transform normal mode 1920x1080 scale 1; output HEADLESS-2 disable' > /dev/null || return 1
-    sleep 1
+    wait_awww 'HEADLESS-1 1920x1080@1' || return 1
     user_systemctl set-environment AIR_RAID_MAP_LABEL_MODE=updated || return 1
     fixture flip || return 1
     rm -rf "$flicker_dir" "$OUT/flicker-samples"
@@ -112,7 +128,7 @@ flicker_setup() {
     flicker_point=$(gjs -m "$HERE/probe.js" point 1920 1080 24 50.5) || return 1
     echo "#   sample point (${flicker_point/ /, })"
     # The first picture for this layout.
-    force_run > /dev/null
+    force_run > /dev/null || return 1
     flicker_last=$(date +%s%3N)
 }
 
