@@ -43,6 +43,9 @@ function square(key, prop, name) {
 const collection = (prop, key) =>
     JSON.stringify({type: 'FeatureCollection', features: [square(key, prop, 'Test')]});
 const sha256 = text => GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, text, -1);
+// The SHA-256 of each cached boundary file, as its metadata entry holds it.
+const O1 = sha256(collection('region', 'o1'));
+const R1 = sha256(collection('rayon', 'r1'));
 // The version of each boundary file is the SHA-256 of its text.
 const version = (oblasts = 'o1', raions = 'r1') =>
     `${sha256(collection('region', oblasts))}|${sha256(collection('rayon', raions))}`;
@@ -174,7 +177,7 @@ test('without etags a fresh cache returns the version of the cached file', () =>
     const result = await loadGeometry(session, server.base, dir, 1060000);
     assertEqual(server.hits.get('/oblasts.geojson'), 1);
     // The metadata only revalidates; it holds no version.
-    assertDeepEqual(readJson(path(dir, 'geometry.json'), null).oblasts, {etag: '', checkedAt: 1000000});
+    assertDeepEqual(readJson(path(dir, 'geometry.json'), null).oblasts, {etag: '', checkedAt: 1000000, sha256: O1});
     assertEqual(result.version, version());
     assertEqual(result.version, first.version);
 }));
@@ -204,20 +207,55 @@ test('304 to a request without an etag does not renew the cache time', () => wit
     assertEqual(server.hits.get('/oblasts.geojson'), 3, 'the next load does not request again');
 }));
 
-test('metadata entries hold only the etag and the check time', () => withFixture(async ({server, dir, session}) => {
+test('metadata entries hold only the etag, the check time and the hash', () => withFixture(async ({server, dir, session}) => {
     await loadGeometry(session, server.base, dir, 1000000);
-    // A file of an older format: extra fields, one stale entry (revalidated) and one fresh entry (kept).
+    // A file with extra fields, one stale entry (revalidated) and one fresh entry (kept).
     writeJsonAtomic(path(dir, 'geometry.json'), {
-        oblasts: {etag: '"o1"', checkedAt: 1000000, version: 'old'},
-        raions: {etag: '"r1"', checkedAt: 4990000, version: 'old'},
+        oblasts: {etag: '"o1"', checkedAt: 1000000, sha256: O1, version: 'old'},
+        raions: {etag: '"r1"', checkedAt: 4990000, sha256: R1, version: 'old'},
     });
     await loadGeometry(session, server.base, dir, 5000000);
     assertEqual(server.hits.get('/oblasts.geojson'), 2);
     assertEqual(server.hits.get('/raions.geojson'), 1);
     assertDeepEqual(readJson(path(dir, 'geometry.json'), null), {
-        oblasts: {etag: '"o1"', checkedAt: 5000000},
-        raions: {etag: '"r1"', checkedAt: 4990000},
+        oblasts: {etag: '"o1"', checkedAt: 5000000, sha256: O1},
+        raions: {etag: '"r1"', checkedAt: 4990000, sha256: R1},
     });
+}));
+
+// A new boundary file without its metadata entry: the metadata write failed, or the
+// process stopped between the two writes. The entry of the old file must not apply.
+test('a cache file that differs from its metadata hash gets an unconditional request', () =>
+    withFixture(async ({server, dir, session}) => {
+        await loadGeometry(session, server.base, dir, 1000000);
+        const file = path(dir, 'oblasts.geojson');
+        GLib.file_set_contents(file, collection('region', 'o2'));
+        // The check time of the old file is not used: the load asks the server.
+        const fresh = await loadGeometry(session, server.base, dir, 1060000);
+        assertEqual(server.hits.get('/oblasts.geojson'), 2, 'no request for a file that its entry does not describe');
+        assertEqual(fresh.geometry.oblasts.regions[0].key, 'o1');
+        // The ETag of the old file is not sent: the server copy is "o1" again, and a 304
+        // must not renew the o2 file.
+        GLib.file_set_contents(file, collection('region', 'o2'));
+        const stale = await loadGeometry(session, server.base, dir, 1060000 + 3600001);
+        assertEqual(server.notModified.get('/oblasts.geojson') ?? 0, 0, 'a 304 renewed a file whose hash does not match');
+        assertEqual(stale.geometry.oblasts.regions[0].key, 'o1');
+        assertEqual(readJson(path(dir, 'geometry.json'), null).oblasts.sha256, O1);
+    }));
+
+test('metadata without a hash gets an unconditional request', () => withFixture(async ({server, dir, session}) => {
+    await loadGeometry(session, server.base, dir, 1000000);
+    // A fresh entry of an older format: no hash.
+    writeJsonAtomic(path(dir, 'geometry.json'), {
+        oblasts: {etag: '"o1"', checkedAt: 1000000},
+        raions: {etag: '"r1"', checkedAt: 1000000},
+    });
+    const result = await loadGeometry(session, server.base, dir, 1060000);
+    assertEqual(server.hits.get('/oblasts.geojson'), 2, 'no request for an entry without a hash');
+    assertEqual(server.hits.get('/raions.geojson'), 2, 'no request for an entry without a hash');
+    assertEqual(server.notModified.get('/oblasts.geojson') ?? 0, 0, 'the request sent the ETag');
+    assertEqual(result.version, version());
+    assertEqual(readJson(path(dir, 'geometry.json'), null).raions.sha256, R1);
 }));
 
 // An invalid 200 answer keeps the valid cache. The check time moves to now, so the
@@ -237,7 +275,7 @@ for (const [name, body, warning] of [
             assertEqual(result.geometry.oblasts.regions[0].key, 'o1');
             assertEqual(result.version, version());
             assertDeepEqual(result.warnings, [warning]);
-            assertDeepEqual(readJson(path(dir, 'geometry.json'), null).oblasts, {etag: '"o1"', checkedAt: later});
+            assertDeepEqual(readJson(path(dir, 'geometry.json'), null).oblasts, {etag: '"o1"', checkedAt: later, sha256: O1});
             await loadGeometry(session, server.base, dir, later + 60000);
             assertEqual(server.hits.get('/oblasts.geojson'), 2, 'the next load requests again');
         }));
@@ -268,8 +306,8 @@ test('a boundary file that cannot be written gets no new metadata entry', () =>
         assertEqual(result.geometry.oblasts.regions[0].key, 'o1');
         assertEqual(result.warnings.length, 1, JSON.stringify(result.warnings));
         assertDeepEqual(readJson(path(dir, 'geometry.json'), null), {
-            oblasts: {etag: '', checkedAt: 0},
-            raions: {etag: '"r1"', checkedAt: 1000000},
+            oblasts: {etag: '', checkedAt: 0, sha256: ''},
+            raions: {etag: '"r1"', checkedAt: 1000000, sha256: R1},
         });
     }));
 

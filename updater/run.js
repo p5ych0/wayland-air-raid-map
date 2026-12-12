@@ -129,7 +129,8 @@ function canonical(path) {
 }
 
 // Deletes every picture*.png, *.tmp and .goutputstream-* in dir that is not a file in
-// onScreen or keep. A leftover comes from a run that failed or was killed. The
+// onScreen or keep. A symbolic link in dir that resolves to such a file stays too: the
+// wallpaper program can report the link. A leftover comes from a run that failed or was killed. The
 // .goutputstream-* files are the temporary files of the state write (GIO
 // replace_contents). onScreen null: the files on screen are not known, so every
 // picture stays. Only dir is touched. A file that cannot be deleted is one warning in
@@ -150,7 +151,8 @@ function sweepRuntimeDir(dir, onScreen, keep, warnings) {
             const path = GLib.build_filenamev([dir, name]);
             const picture = name.startsWith('picture') && name.endsWith('.png');
             const ours = picture || name.endsWith('.tmp') || name.startsWith('.goutputstream-');
-            const kept = keepCanonical === null ? picture : keepCanonical.has(`${canonicalDir}/${name}`);
+            const kept = keepCanonical === null ? picture
+                : keepCanonical.has(`${canonicalDir}/${name}`) || keepCanonical.has(canonical(path));
             if (!ours || kept) continue;
             if (GLib.unlink(path) !== 0 && GLib.file_test(path, GLib.FileTest.EXISTS | GLib.FileTest.IS_SYMLINK)) {
                 // Two sweeps of one run can both fail on one file.

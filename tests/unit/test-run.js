@@ -384,6 +384,20 @@ test('an output the wallpaper program still lists keeps its picture', () =>
         assertDeepEqual(pictureFiles(paths), ['picture-1920x1080@1.png', 'picture-2560x1440@1.png']);
     }));
 
+// The wallpaper program can report a symbolic link in the folder. The sweep must keep the
+// link, not only the file that it points to.
+test('a reported picture symlink in the folder survives the sweep', () =>
+    withRun(async ({paths, backend, once}) => {
+        const picture = (await once()).shown.get('A');
+        const link = `${paths.runtimeDir}/picture-x.png`;
+        Gio.File.new_for_path(link).make_symbolic_link(GLib.path_get_basename(picture), null);
+        // B is not in the monitor list: no show call of the run replaces its picture.
+        backend.map.set('B', link);
+        await once({now: now + 20000});
+        assertTrue(GLib.file_test(link, GLib.FileTest.IS_SYMLINK), 'the reported link was deleted');
+        assertTrue(exists(picture), 'the target of the link was deleted');
+    }));
+
 // The monitor list can omit an output that still shows our picture: a saved list after
 // a failed monitor query, or an output that comes during the requests. No show call of
 // this run replaces that picture, so it must stay.
