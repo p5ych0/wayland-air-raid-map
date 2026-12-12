@@ -23,6 +23,9 @@ KEPT_BASE=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-saved-wallpaper
 # The record of the start lines that --add-start-line added: pairs of lines, the
 # config file and then the line.
 START_RECORD=$STATEDIR/start-line
+# The pairs that an uninstall could not remove, outside STATEDIR. The next install
+# takes them into its record, and the next uninstall tries them again.
+START_LEFT=${XDG_STATE_HOME:-$HOME/.local/state}/$APP-start-line.left
 MARKER="# added by $APP"
 TIMER=$APP.timer
 UNITS=("$APP.service" "$APP.timer" "$APP-failed.service")
@@ -320,18 +323,36 @@ record_has() {
         END { exit !found }' "$START_RECORD"
 }
 
+# Takes the pairs that an earlier uninstall could not remove into the record.
+adopt_left_pairs() {
+    local file line failed=0
+    [ -f "$START_LEFT" ] || return 0
+    mkdir -p "$STATEDIR"
+    while IFS= read -r -u 3 file && IFS= read -r -u 3 line; do
+        if ! record_has "$file" "$line" && ! printf '%s\n%s\n' "$file" "$line" >> "$START_RECORD"; then
+            failed=1
+            break
+        fi
+    done 3< "$START_LEFT"
+    if [ "$failed" -eq 1 ]; then
+        warn "cannot write $START_RECORD: the list of start lines to remove stays in $START_LEFT"
+        return 0
+    fi
+    rm -f -- "$START_LEFT"
+}
+
 # add_start_line <file> <line>: backs up the config and appends the marker and the line.
 # A missing config is not created: the compositor would then read only this line and
 # lose its default config (for Sway, /etc/sway/config with all key bindings).
 add_start_line() {
     local file=$1 line=$2 backup newline
+    [[ $file == /* ]] || { warn "the config path is not absolute: $file"; return 1; }
     if [ ! -f "$file" ]; then
         echo "$(show_path "$file") does not exist, so the script did not add the start line."
         echo "Copy the default config of your compositor there, then add this line:"
         echo "    $line"
         return 0
     fi
-    [[ $file == /* ]] || { warn "the config path is not absolute: $file"; return 1; }
     backup=$(backup_path "$file")
     cp -- "$file" "$backup" || { warn "cannot write the backup $backup"; return 1; }
     # A last line without a newline stays a line of its own.
@@ -596,6 +617,7 @@ install_app() {
 
     # 5. to 9.
     save_wallpaper
+    adopt_left_pairs
     install_program
     install_units
     start_line "$add" || warn "the start line step failed"
@@ -620,49 +642,80 @@ reset_failed() {
 }
 
 # remove_start_line <file> <line>: removes the marker line and the start line after
-# it, once, and nothing else.
+# it, once, and nothing else. Fails if it did not remove them.
 remove_start_line() {
-    local file=$1 line=$2 target temporary
+    local file=$1 line=$2 target temporary message status=0
     if [ ! -f "$file" ]; then
         warn "$file is not found: the start line is not removed"
-        return 0
+        return 1
     fi
-    # Write the file behind a symbolic link, and keep the link and the mode.
+    # Write the file behind a symbolic link. The temporary file is a copy with the
+    # mode, owner and ACLs of the file; the new text then replaces its contents.
     target=$(readlink -f -- "$file") || target=$file
     temporary=$target.$APP.tmp
-    if ! MARKER=$MARKER LINE=$line awk '
-            BEGIN { marker = ENVIRON["MARKER"]; line = ENVIRON["LINE"] }
-            { lines[NR] = $0 }
-            END {
-                for (i = 1; i < NR; i++)
-                    if (lines[i] == marker && lines[i + 1] == line) { skip = i; break }
-                if (!skip) exit 3
-                for (i = 1; i <= NR; i++)
-                    if (i != skip && i != skip + 1) print lines[i]
-            }' "$target" > "$temporary"; then
-        rm -f "$temporary"
-        warn "the start line that the install added is not found in $file: the file is not changed"
-        return 0
+    if ! message=$(cp -p -- "$target" "$temporary" 2>&1); then
+        rm -f -- "$temporary"
+        warn "cannot write $file: ${message:-cp failed}. The start line is not removed"
+        return 1
     fi
-    chmod --reference="$target" "$temporary" 2>/dev/null || true
-    mv -- "$temporary" "$target" || {
-        rm -f "$temporary"
+    MARKER=$MARKER LINE=$line awk '
+        BEGIN { marker = ENVIRON["MARKER"]; line = ENVIRON["LINE"] }
+        { lines[NR] = $0 }
+        END {
+            for (i = 1; i < NR; i++)
+                if (lines[i] == marker && lines[i + 1] == line) { skip = i; break }
+            if (!skip) exit 3
+            for (i = 1; i <= NR; i++)
+                if (i != skip && i != skip + 1) print lines[i]
+        }' "$target" > "$temporary" || status=$?
+    case $status in
+        0) ;;
+        3)
+            rm -f -- "$temporary"
+            warn "the start line that the install added is not found in $file: the file is not changed"
+            return 1 ;;
+        *)
+            rm -f -- "$temporary"
+            warn "cannot write $file: awk failed with status $status. The start line is not removed"
+            return 1 ;;
+    esac
+    if ! mv -- "$temporary" "$target"; then
+        rm -f -- "$temporary"
         warn "cannot write $file: remove the start line by hand"
-        return 0
-    }
+        return 1
+    fi
     echo "Removed the start line from $(show_path "$file")."
 }
 
-# Removes each pair of the record. fd 3: the commands in the loop cannot read the record.
+# Removes each pair of the record and of START_LEFT. The pairs that are not removed
+# go to a new START_LEFT. fd 3: the commands in the loop cannot read the lists.
 remove_start_lines() {
-    local file line
-    while IFS= read -r -u 3 file; do
-        if ! IFS= read -r -u 3 line; then
-            warn "$START_RECORD ends after the file $file: remove its start line by hand"
-            break
-        fi
-        remove_start_line "$file" "$line"
-    done 3< "$START_RECORD"
+    local list file line key left=()
+    local -A seen=()
+    for list in "$START_RECORD" "$START_LEFT"; do
+        [ -f "$list" ] || continue
+        while IFS= read -r -u 3 file; do
+            if ! IFS= read -r -u 3 line; then
+                warn "$list ends after the file $file: remove its start line by hand"
+                break
+            fi
+            key=$file$'\n'$line
+            [ -z "${seen[$key]:-}" ] || continue
+            seen[$key]=1
+            remove_start_line "$file" "$line" || left+=("$file" "$line")
+        done 3< "$list"
+    done
+    if [ ${#left[@]} -eq 0 ]; then
+        rm -f -- "$START_LEFT"
+        return 0
+    fi
+    if printf '%s\n' "${left[@]}" > "$START_LEFT.tmp" && mv -- "$START_LEFT.tmp" "$START_LEFT"; then
+        echo "The start lines that are not removed are listed in $(show_path "$START_LEFT")."
+        echo "The next uninstall tries again."
+    else
+        rm -f -- "$START_LEFT.tmp"
+        warn "cannot write $START_LEFT: remove the start lines by hand"
+    fi
 }
 
 # Puts back the saved wallpaper. If that fails, the saved file moves to a new kept
@@ -713,7 +766,7 @@ uninstall_app() {
     reset_failed "$APP.service" "$APP-failed.service"
 
     restore_wallpaper || keep_saved=1
-    if [ -f "$START_RECORD" ]; then
+    if [ -f "$START_RECORD" ] || [ -f "$START_LEFT" ]; then
         remove_start_lines
     fi
 

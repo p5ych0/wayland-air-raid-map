@@ -461,6 +461,64 @@ run_install --uninstall
 check 'uninstall: lines not found: status' 0 "$code"
 check 'uninstall: lines not found leaves the file alone' "$(cat "$c/changed")" "$(cat "$config")"
 check_true 'uninstall: lines not found warns' grep -q 'warning: .*not found' "$c/err"
+left="$c/home/.local/state/wayland-air-raid-map-start-line.left"
+check 'uninstall: the pair not removed is kept' "$config
+exec $app/start" "$(cat "$left" 2>&1)"
+check_true 'uninstall: the kept pairs file is printed' grep -qF '~/.local/state/wayland-air-raid-map-start-line.left' "$c/out"
+# A later install takes the kept pairs into its record.
+cp "$config" "$c/before-reinstall"
+run_install
+check 'a later install records the kept pair' "$config
+exec $app/start" "$(cat "$state/start-line" 2>&1)"
+check_true 'a later install: the kept pairs file is gone' test ! -e "$left"
+# With the marker back, the next uninstall removes the line.
+sed -i 's/^# my own comment$/# added by wayland-air-raid-map/' "$config"
+run_install --uninstall
+check 'the next uninstall removes the kept pair' 'a' "$(cat "$config")"
+check_true 'the next uninstall: no kept pairs file' test ! -e "$left"
+
+# An uninstall without an install still tries the kept pairs.
+new_case left-only
+mkdir -p "$(dirname "$config")" "$c/home/.local/state"
+printf 'a\n# added by wayland-air-raid-map\nexec /x/start\n' > "$config"
+printf '%s\n%s\n' "$config" 'exec /x/start' > "$c/home/.local/state/wayland-air-raid-map-start-line.left"
+run_install --uninstall
+check 'kept pairs alone: the line is removed' 'a' "$(cat "$config")"
+check_true 'kept pairs alone: the file is gone' test ! -e "$c/home/.local/state/wayland-air-raid-map-start-line.left"
+
+# The config keeps its mode.
+new_case config-mode
+mkdir -p "$(dirname "$config")"
+echo 'a' > "$config"
+chmod 640 "$config"
+run_install --add-start-line
+run_install --uninstall
+check 'uninstall keeps the mode of the config' '640|a' "$(stat -c %a "$config")|$(cat "$config")"
+
+# The folder of the config cannot be written: "cannot write", not "not found".
+if [ "$(id -u)" -ne 0 ]; then
+    new_case config-read-only
+    mkdir -p "$(dirname "$config")"
+    echo 'a' > "$config"
+    run_install --add-start-line
+    cp "$config" "$c/before"
+    chmod 555 "$(dirname "$config")"
+    run_install --uninstall
+    chmod 755 "$(dirname "$config")"
+    check 'read-only config folder: status' 0 "$code"
+    check_true 'read-only config folder: cannot write' grep -qF "warning: cannot write $config" "$c/err"
+    check 'read-only config folder: not "not found"' '' "$(grep 'not found' "$c/err")"
+    check 'read-only config folder: the file is not changed' "$(cat "$c/before")" "$(cat "$config")"
+    check_true 'read-only config folder: no temporary file' test ! -e "$config.wayland-air-raid-map.tmp"
+fi
+
+# A relative config path is refused before the existence check.
+new_case relative-config
+printf '%s' 'relative/config' > "$c/startline.file"
+run_install --add-start-line
+check 'relative config path: status' 0 "$code"
+check_true 'relative config path: warning' grep -q 'warning: the config path is not absolute' "$c/err"
+check 'relative config path: no "does not exist"' '' "$(grep 'does not exist' "$c/out")"
 
 new_case uninstall-restore-fails
 run_install
