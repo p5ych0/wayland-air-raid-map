@@ -654,18 +654,21 @@ reset_failed() {
 }
 
 # remove_start_line <file> <line>: removes the marker line and the start line after
-# it, once, and nothing else. Fails if it did not remove them.
+# it, once, and nothing else. Status 0: removed. 3: the file or the lines are not
+# found, so there is nothing to try again. 1: the file cannot be written.
 remove_start_line() {
     local file=$1 line=$2 target temporary message status=0
     if [ ! -f "$file" ]; then
         warn "$file is not found: the start line is not removed"
-        return 1
+        return 3
     fi
     # Write the file behind a symbolic link. The temporary file is a copy with the
     # mode, owner and ACLs of the file; the new text then replaces its contents.
     target=$(readlink -f -- "$file") || target=$file
     temporary=$target.$APP.tmp
-    if ! message=$(cp -p -- "$target" "$temporary" 2>&1); then
+    # chmod u+w: the copy of a read-only config is read-only too. The mode of the
+    # target goes back on after the write.
+    if ! message=$({ cp -p -- "$target" "$temporary" && chmod u+w -- "$temporary"; } 2>&1); then
         rm -f -- "$temporary"
         warn "cannot write $file: ${message:-cp failed}. The start line is not removed"
         return 1
@@ -685,13 +688,13 @@ remove_start_line() {
         3)
             rm -f -- "$temporary"
             warn "the start line that the install added is not found in $file: the file is not changed"
-            return 1 ;;
+            return 3 ;;
         *)
             rm -f -- "$temporary"
-            warn "cannot write $file: awk failed with status $status. The start line is not removed"
+            warn "cannot write $file: the new text cannot be written (status $status). The start line is not removed"
             return 1 ;;
     esac
-    if ! mv -- "$temporary" "$target"; then
+    if ! chmod --reference="$target" -- "$temporary" || ! mv -- "$temporary" "$target"; then
         rm -f -- "$temporary"
         warn "cannot write $file: remove the start line by hand"
         return 1
@@ -699,10 +702,11 @@ remove_start_line() {
     echo "Removed the start line from $(show_path "$file")."
 }
 
-# Removes each pair of the record and of START_LEFT. The pairs that are not removed
-# go to a new START_LEFT. fd 3: the commands in the loop cannot read the lists.
+# Removes each pair of the record and of START_LEFT. The pairs that cannot be
+# written go to a new START_LEFT; a pair that is not found gets only its warning.
+# fd 3: the commands in the loop cannot read the lists.
 remove_start_lines() {
-    local list file line key left=()
+    local list file line key status left=()
     local -A seen=()
     for list in "$START_RECORD" "$START_LEFT"; do
         [ -f "$list" ] || continue
@@ -714,7 +718,9 @@ remove_start_lines() {
             key=$file$'\n'$line
             [ -z "${seen[$key]:-}" ] || continue
             seen[$key]=1
-            remove_start_line "$file" "$line" || left+=("$file" "$line")
+            status=0
+            remove_start_line "$file" "$line" || status=$?
+            [ "$status" -ne 1 ] || left+=("$file" "$line")
         done 3< "$list"
     done
     if [ ${#left[@]} -eq 0 ]; then

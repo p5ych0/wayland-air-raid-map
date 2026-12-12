@@ -492,21 +492,8 @@ run_install --uninstall
 check 'uninstall: lines not found: status' 0 "$code"
 check 'uninstall: lines not found leaves the file alone' "$(cat "$c/changed")" "$(cat "$config")"
 check_true 'uninstall: lines not found warns' grep -q 'warning: .*not found' "$c/err"
-left="$c/home/.local/state/wayland-air-raid-map-start-line.left"
-check 'uninstall: the pair not removed is kept' "$config
-exec $app/start" "$(cat "$left" 2>&1)"
-check_true 'uninstall: the kept pairs file is printed' grep -qF '~/.local/state/wayland-air-raid-map-start-line.left' "$c/out"
-# A later install takes the kept pairs into its record.
-cp "$config" "$c/before-reinstall"
-run_install
-check 'a later install records the kept pair' "$config
-exec $app/start" "$(cat "$state/start-line" 2>&1)"
-check_true 'a later install: the kept pairs file is gone' test ! -e "$left"
-# With the marker back, the next uninstall removes the line.
-sed -i 's/^# my own comment$/# added by wayland-air-raid-map/' "$config"
-run_install --uninstall
-check 'the next uninstall removes the kept pair' 'a' "$(cat "$config")"
-check_true 'the next uninstall: no kept pairs file' test ! -e "$left"
+check 'uninstall: lines not found: one warning' 1 "$(grep -c 'not found' "$c/err")"
+check_true 'uninstall: a pair not found is not kept' test ! -e "$c/home/.local/state/wayland-air-raid-map-start-line.left"
 
 # An uninstall without an install still tries the kept pairs.
 new_case left-only
@@ -541,7 +528,31 @@ if [ "$(id -u)" -ne 0 ]; then
     check 'read-only config folder: not "not found"' '' "$(grep 'not found' "$c/err")"
     check 'read-only config folder: the file is not changed' "$(cat "$c/before")" "$(cat "$config")"
     check_true 'read-only config folder: no temporary file' test ! -e "$config.wayland-air-raid-map.tmp"
+    left="$c/home/.local/state/wayland-air-raid-map-start-line.left"
+    check 'read-only config folder: the pair is kept' "$config
+exec $app/start" "$(cat "$left" 2>&1)"
+    check_true 'read-only config folder: the kept pairs file is printed' \
+        grep -qF '~/.local/state/wayland-air-raid-map-start-line.left' "$c/out"
+    # A later install takes the kept pairs into its record; the next uninstall removes the line.
+    run_install
+    check 'a later install records the kept pair' "$config
+exec $app/start" "$(cat "$state/start-line" 2>&1)"
+    check_true 'a later install: the kept pairs file is gone' test ! -e "$left"
+    run_install --uninstall
+    check 'the next uninstall removes the kept pair' 'a' "$(cat "$config")"
+    check_true 'the next uninstall: no kept pairs file' test ! -e "$left"
 fi
+
+# A read-only config (0444) loses the line and keeps its mode.
+new_case config-0444
+mkdir -p "$(dirname "$config")"
+echo 'a' > "$config"
+run_install --add-start-line
+chmod 444 "$config"
+run_install --uninstall
+check 'read-only config: the line is removed' 'a' "$(cat "$config")"
+check 'read-only config: the mode stays' 444 "$(stat -c %a "$config")"
+check 'read-only config: no warning' '' "$(grep warning "$c/err")"
 
 # A relative config path is refused before the existence check.
 new_case relative-config
