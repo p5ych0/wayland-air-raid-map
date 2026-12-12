@@ -319,10 +319,10 @@ done
 
 new_case other-detect-error
 rm "$c/detect.json"
-echo 'wayland-air-raid-map: mpvpaper is not supported. Use awww or hyprpaper.' > "$c/detect.err"
+echo 'wayland-air-raid-map: mpvpaper is not supported. Use awww.' > "$c/detect.err"
 run_install
 check 'another detect error is shown as it is: status' 1 "$code"
-check 'another detect error is shown as it is' 'wayland-air-raid-map: mpvpaper is not supported. Use awww or hyprpaper.' "$err"
+check 'another detect error is shown as it is' 'wayland-air-raid-map: mpvpaper is not supported. Use awww.' "$err"
 
 new_case no-systemd
 : > "$c/no-systemd"

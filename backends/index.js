@@ -10,8 +10,43 @@ export const BACKEND_DISABLED = new Set(['hyprland/hyprpaper']);
 
 const DISPLAY = {hyprland: 'Hyprland', sway: 'Sway', niri: 'niri'};
 
-const NONE = 'No supported wallpaper program runs. Start awww-daemon (Hyprland, Sway, niri) or hyprpaper (Hyprland).';
+// The supported programs: the process to start, the backend name, and its compositors.
+const PROGRAMS = [
+    {process: 'awww-daemon', backend: 'awww', compositors: ['hyprland', 'sway', 'niri']},
+    {process: 'hyprpaper', backend: 'hyprpaper', compositors: ['hyprland']},
+];
+
+// Why a pair is turned off, for the refusal message.
+const DISABLED_REASON = {
+    'hyprland/hyprpaper': 'it shows the background between two pictures. ' +
+        'Use awww (start awww-daemon; it wins when both run)',
+};
+
 const SWAYBG = 'swaybg is not supported: it cannot change the picture without a restart. Use awww instead. Run ./install.sh for the steps.';
+
+// The programs with at least one pair that is not turned off, with those compositors.
+function enabledPrograms(disabled) {
+    return PROGRAMS
+        .map(p => ({...p, compositors: p.compositors.filter(c => !disabled.has(`${c}/${p.backend}`))}))
+        .filter(p => p.compositors.length > 0);
+}
+
+function noneMessage(disabled) {
+    const list = enabledPrograms(disabled)
+        .map(p => `${p.process} (${p.compositors.map(c => DISPLAY[c]).join(', ')})`);
+    return `No supported wallpaper program runs. Start ${list.join(' or ')}.`;
+}
+
+function useMessage(disabled) {
+    return `Use ${enabledPrograms(disabled).map(p => p.backend).join(' or ')}.`;
+}
+
+function disabledMessage(pair, backendName, display) {
+    const reason = DISABLED_REASON[pair];
+    return reason
+        ? `${backendName} on ${display} is not supported in this version: ${reason}. See the README.`
+        : `${backendName} on ${display} is not supported in this version. See the README.`;
+}
 
 // names: the process names (Set). Returns the backend for the program that runs.
 export function detectBackend(compositorName, names, disabled = BACKEND_DISABLED) {
@@ -31,11 +66,12 @@ export function detectBackend(compositorName, names, disabled = BACKEND_DISABLED
             throw new Error(SWAYBG);
         for (const other of ['mpvpaper', 'wpaperd']) {
             if (names.has(other))
-                throw new Error(`${other} is not supported. Use awww or hyprpaper.`);
+                throw new Error(`${other} is not supported. ${useMessage(disabled)}`);
         }
-        throw new Error(NONE);
+        throw new Error(noneMessage(disabled));
     }
-    if (disabled.has(`${compositorName}/${backend.name}`))
-        throw new Error(`${backend.name} on ${display} is not supported in this version. See the README.`);
+    const pair = `${compositorName}/${backend.name}`;
+    if (disabled.has(pair))
+        throw new Error(disabledMessage(pair, backend.name, display));
     return backend;
 }
