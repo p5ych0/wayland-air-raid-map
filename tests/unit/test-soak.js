@@ -162,19 +162,73 @@ function soakWith(behaviors, {env = {}, signalAfter = null} = {}) {
         result.lock = GLib.file_test(`${dir}/out/soak.lock`, GLib.FileTest.EXISTS);
         return result;
     } finally {
-        // The fake QEMU processes of the test.
-        GLib.spawn_command_line_sync(`sh -c 'cat "${dir}"/fake/vm-*.pid 2> /dev/null | xargs -r kill 2> /dev/null; true'`);
-        // The fake run.sh and its samplers can still write to the folder (soak.sh stopped
-        // early): stop them, and wait until they are gone (deadline 5 s), so that removeTree does not
-        // race a write that creates a file again.
-        GLib.spawn_command_line_sync(`bash -c 'pids=$(cat "${dir}/fake/writers" 2> /dev/null); [ -n "$pids" ] || exit 0
-            kill $pids 2> /dev/null
-            for ((i = 0; i < 100; i++)); do kill -0 $pids 2> /dev/null || exit 0; sleep 0.05; done; exit 1'`);
+        stopFakes(dir);
         removeTree(dir);
     }
 }
 
+// Stops the fake processes of one soakWith folder: the fake QEMU (fake/vm-*.pid), and the
+// fake run.sh and its samplers (fake/writers), which can still write to the folder when
+// soak.sh stopped early. A recorded PID can belong to a new process by now, so only a
+// process with FAKE=<this fake folder> in its environment gets the signal. Waits until
+// they are gone (deadline 5 s), so that removeTree does not race a write that creates a
+// file again. Returns true if they are gone.
+const STOP_FAKES = `fake=$1
+mine() { [ -r "/proc/$1/environ" ] && tr '\\0' '\\n' < "/proc/$1/environ" 2> /dev/null | grep -qxF "FAKE=$fake"; }
+pids=()
+for pid in $(cat "$fake"/vm-*.pid "$fake/writers" 2> /dev/null); do
+    [[ $pid =~ ^[0-9]+$ ]] && mine "$pid" && kill "$pid" 2> /dev/null && pids+=("$pid")
+done
+for ((i = 0; i < 100; i++)); do
+    left=0
+    for pid in "\${pids[@]}"; do mine "$pid" && left=1; done
+    [ "$left" -eq 1 ] || exit 0
+    sleep 0.05
+done
+exit 1`;
+function stopFakes(dir) {
+    const [, , , status] = GLib.spawn_sync(null, ['bash', '-c', STOP_FAKES, 'stop-fakes', `${dir}/fake`], null,
+        GLib.SpawnFlags.SEARCH_PATH, null);
+    return status === 0;
+}
+
 const failLines = log => log.filter(line => / FAIL: /.test(line));
+
+// A process for the stopFakes test: sleep 30 (or argv), with FAKE=<fake> in its
+// environment if marked. Returns its PID and the process.
+function sleeper(fake, marked, argv = ['sleep', '30']) {
+    const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
+    if (marked) launcher.setenv('FAKE', fake, true);
+    else launcher.unsetenv('FAKE');
+    const process = launcher.spawnv(argv);
+    return {pid: Number(process.get_identifier()), process};
+}
+const alive = pid => GLib.file_test(`/proc/${pid}`, GLib.FileTest.EXISTS) &&
+    !/^State:\s+Z/m.test(read(`/proc/${pid}/status`) ?? '');
+
+test('stopFakes stops only the processes of this test: a reused PID is not signaled', () => {
+    const dir = GLib.dir_make_tmp('air-raid-stop-XXXXXX');
+    const fake = `${dir}/fake`;
+    // A recorded PID that another process now has (no FAKE=<this folder> in its
+    // environment), and two fakes of this test.
+    const other = sleeper(fake, false), writer = sleeper(fake, true), qemu = sleeper(fake, true);
+    // A fake that still writes for 0.3 s after SIGTERM: stopFakes must wait for it.
+    const slow = sleeper(fake, true, ['bash', '-c', 'trap "sleep 0.3; exit 0" TERM; while :; do sleep 0.05; done']);
+    try {
+        // The slow fake sets its trap first.
+        GLib.usleep(200000);
+        write(`${fake}/writers`, `${other.pid}\n${writer.pid}\n${slow.pid}\n`);
+        write(`${fake}/vm-1234.pid`, `${qemu.pid}\n`);
+        assertEqual(stopFakes(dir), true, 'stopFakes returns true when the fakes are gone');
+        assertTrue(!alive(slow.pid), 'the slow fake is gone when stopFakes returns');
+        for (const p of [writer, qemu, slow]) p.process.wait(null);
+        assertTrue(!alive(writer.pid) && !alive(qemu.pid), 'the fakes are stopped');
+        assertTrue(alive(other.pid), 'the process with the reused PID still runs');
+    } finally {
+        for (const p of [other, writer, qemu, slow]) p.process.force_exit();
+        removeTree(dir);
+    }
+});
 
 test('soak.sh starts each role, copies the files of a VM, and stops every machine at the end', () => {
     const r = soakWith({'sway-updater': 'ok', 'sway-control': 'ok', 'hyprland-updater': 'ok'});
