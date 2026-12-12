@@ -177,6 +177,10 @@ cd wayland-air-raid-map
 The install prints `wayland-air-raid-map: installed.` The wallpaper shows
 the map within a few seconds.
 
+Only one install or uninstall can run at a time. If another one runs, the
+install stops with `another install or uninstall is running`. Wait until the
+other one ends, then run the command again.
+
 Run the install in a terminal of the running session. A tmux or ssh shell of
 an earlier session can keep the socket variable of a compositor that is gone.
 Then the install stops with
@@ -224,8 +228,8 @@ Hyprland older than 0.55.
 
 If the Sway config or `hyprland.conf` already has the line, the install
 says so. The install does not look for the line in `hyprland.lua` or
-`config.kdl`. For these files, it adds: "If <file> already starts the map,
-you need not add it again."
+`config.kdl`. For these files, it prints the line and this note: "If <file>
+already starts the map, you need not add it again."
 
 ### Add the start line automatically
 
@@ -234,7 +238,8 @@ you need not add it again."
 ```
 
 With this option, the install adds the line for you, but only to the Sway
-config and `hyprland.conf`:
+config and `hyprland.conf`. It adds the line also when
+`graphical-session.target` makes the line unnecessary:
 
 - It writes a backup of the file first, and prints the backup path.
 - It adds a marker comment above the line.
@@ -281,6 +286,15 @@ If the uninstall cannot put back your wallpaper, it keeps the saved
 wallpaper in `~/.local/state/wayland-air-raid-map-saved-wallpaper.json`. If
 your config sets a wallpaper, your next login shows it.
 
+The uninstall keeps these files:
+
+- The backups of your config that `--add-start-line` made
+  (`<file>.wayland-air-raid-map.bak`, or `.bak.<n>`). Delete them by hand.
+- `~/.local/state/wayland-air-raid-map-start-line.left`, if the uninstall
+  could not remove a start line. The next install or uninstall tries again.
+- `~/.local/state/wayland-air-raid-map-saved-wallpaper.json`, if the
+  uninstall could not put back your wallpaper (see above).
+
 ### What the program changes
 
 The program writes only in your home folder and in your user session. It
@@ -295,7 +309,10 @@ is the start line, and only with `--add-start-line`.
 | `~/.local/state/wayland-air-raid-map/` | Install | The saved wallpaper, the list of added start lines, and the names of the imported session variables |
 | `~/.cache/wayland-air-raid-map/` | Updater | The NEPTUN boundary files |
 | `$XDG_RUNTIME_DIR/wayland-air-raid-map/` | Updater | The pictures and the state file. This folder is in RAM, and the system deletes it at logout. |
-| Your Sway config or `hyprland.conf` | Install, only with `--add-start-line` | The start line, its marker comment, and a backup of the file |
+| Your Sway config or `hyprland.conf` | Install, only with `--add-start-line` | The start line, its marker comment, and a backup of the file (`<file>.wayland-air-raid-map.bak`). The uninstall keeps the backup. |
+| `~/.local/state/wayland-air-raid-map-start-line.left` | Uninstall | The start lines that the uninstall could not remove. The next install or uninstall tries them again. |
+| `~/.local/state/wayland-air-raid-map-saved-wallpaper.json` | Uninstall | The saved wallpaper, if the uninstall could not put it back |
+| `$XDG_RUNTIME_DIR/wayland-air-raid-map.install.lock` | Install and uninstall | The lock: one install or uninstall at a time. The system deletes it at logout. |
 
 These paths are the defaults. If you set `XDG_DATA_HOME`, `XDG_CONFIG_HOME`,
 `XDG_STATE_HOME`, or `XDG_CACHE_HOME`, the program uses those folders.
