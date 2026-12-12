@@ -335,12 +335,11 @@ check_true 'no systemd user session changes nothing' test ! -e "$c/home/.local"
 new_case install
 run_install
 check 'install: status' 0 "$code"
-check 'install copies only runtime files, and draws the banners' \
-    'LICENSE backends banner-1920x1080.png banner-2560x1440.png banner.png compositors core failed.sh start updater' \
+check 'install copies only runtime files, and draws the small banner' \
+    'LICENSE backends banner.png compositors core failed.sh start updater' \
     "$(cd "$app" && echo *)"
-check 'install: one full-size banner for each monitor size (hyprpaper "contain" fills with black)' \
-    "gjs -m $root/updater/install-cli.js banner-sizes
-gjs -m $app.new/updater/banner.js $app.new/banner.png 1920x1080 2560x1440" \
+check 'install on Sway: no monitor sizes, no full-size banners' \
+    "gjs -m $app.new/updater/banner.js $app.new/banner.png" \
     "$(grep -e 'banner-sizes' -e 'banner.js' "$c/log")"
 check 'install: start is executable' '-rwxr-xr-x' "$(stat -c %A "$app/start")"
 check 'install: start is start.sh.in' '' "$(cmp "$root/start.sh.in" "$app/start" 2>&1)"
@@ -368,8 +367,32 @@ check_true 'install: the config is not created' test ! -e "$config"
 check_true 'install: no start-line record' test ! -e "$state/start-line"
 check_true 'install: no new or old program left' test ! -e "$app.new" -a ! -e "$app.old"
 
+# hyprpaper has no fill color ("contain" fills with black), so the install on Hyprland
+# draws a banner of the full size of each monitor for failed.sh.
+new_case install-hyprland-banners
+echo '{"compositor":"hyprland","backend":"awww"}' > "$c/detect.json"
+printf '%s' "$c/home/.config/hypr/hyprland.lua" > "$c/startline.file"
+run_install
+check 'install on Hyprland: status' 0 "$code"
+check 'install on Hyprland: the small banner and one banner for each monitor size' \
+    'banner-1920x1080.png banner-2560x1440.png banner.png' "$(cd "$app" && echo banner*)"
+check 'install on Hyprland: one full-size banner for each monitor size (hyprpaper "contain" fills with black)' \
+    "gjs -m $root/updater/install-cli.js banner-sizes
+gjs -m $app.new/updater/banner.js $app.new/banner.png 1920x1080 2560x1440" \
+    "$(grep -e 'banner-sizes' -e 'banner.js' "$c/log")"
+
+# Only hyprpaper needs the full-size banners, and it runs only on Hyprland.
+new_case install-niri-banner
+echo '{"compositor":"niri","backend":"awww"}' > "$c/detect.json"
+run_install
+check 'install on niri: status' 0 "$code"
+check 'install on niri: only the small banner' 'banner.png' "$(cd "$app" && echo banner*)"
+check 'install on niri: no monitor sizes' '' "$(grep 'banner-sizes' "$c/log")"
+
 # Without the monitor sizes, the install draws only the small banner, and goes on.
 new_case banner-sizes-fail
+echo '{"compositor":"hyprland","backend":"awww"}' > "$c/detect.json"
+printf '%s' "$c/home/.config/hypr/hyprland.lua" > "$c/startline.file"
 touch "$c/banner-sizes.fail"
 run_install
 check 'banner sizes fail: status' 0 "$code"

@@ -466,12 +466,14 @@ OLD_UNITS=$STATEDIR/units-old
 # swapped_out: APPDIR is renamed to OLD. swapped_in: NEW is renamed to APPDIR.
 # units_changed: the units in UNITDIR are new; OLD_UNITS has the old ones.
 # installed: the install is complete.
+# COMPOSITOR: the compositor that "install-cli.js detect" found (hyprland, sway, niri).
 timer_stopped=0
 program_broken=0
 swapped_out=0
 swapped_in=0
 units_changed=0
 installed=0
+COMPOSITOR=
 
 # Puts the old units back, after a failed step 7. A unit that did not exist before
 # is removed. Fails if a unit cannot be put back.
@@ -620,7 +622,10 @@ install_program() {
     chmod 755 "$NEW/start"
     # hyprpaper has no fill color ("contain" fills with black), so failed.sh shows a
     # banner of the full monitor size with "cover": draw one for each monitor size.
-    read -ra sizes <<< "$(banner_sizes)"
+    # hyprpaper runs only on Hyprland; awww has a fill color.
+    if [ "$COMPOSITOR" = hyprland ]; then
+        read -ra sizes <<< "$(banner_sizes)"
+    fi
     "$GJS" -m "$NEW/updater/banner.js" "$NEW/banner.png" "${sizes[@]}"
     # From here the program in APPDIR is not complete until the units are written.
     program_broken=1
@@ -757,7 +762,7 @@ take_lock() {
 }
 
 install_app() {
-    local add=$1 errors message
+    local add=$1 errors message detected
     # 1. to 4.: checks. A failure changes nothing.
     require_gjs
     "$GJS" -m "$SOURCE/updater/check-deps.js" || die "install the missing packages, then run ./install.sh again"
@@ -770,7 +775,7 @@ install_app() {
     # The value now: the EXIT trap runs after the local variable is gone.
     # shellcheck disable=SC2064
     trap "rm -f -- $(printf '%q' "$errors")" EXIT
-    if ! cli detect > /dev/null 2> "$errors"; then
+    if ! detected=$(cli detect 2> "$errors"); then
         message=$(cat "$errors")
         case ${message#"$APP: "} in
             "$SWAYBG_PREFIX"*) swaybg_steps ;;
@@ -781,6 +786,7 @@ install_app() {
     fi
     rm -f "$errors"
     trap - EXIT
+    COMPOSITOR=$(json_fields "$detected" compositor 2> /dev/null) || COMPOSITOR=
 
     # 5. to 9.
     take_lock
