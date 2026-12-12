@@ -272,7 +272,9 @@ The uninstall:
 
 1. Stops and disables the timer.
 2. Puts back the wallpaper that awww showed before the first install: the
-   picture, or the color of a new `awww-daemon`.
+   picture, or the color of a new `awww-daemon`. It shows a saved picture
+   with crop scaling (`awww img --resize crop`), also when you set it with
+   another scaling.
 3. Fills each monitor that still shows the map with black.
 4. Removes the start lines that `--add-start-line` added.
 5. Deletes the program, the units, the cache, the state, and the pictures.
