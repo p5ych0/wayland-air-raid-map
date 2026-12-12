@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import {test, run, assertEqual, assertTrue} from '../lib/assert.js';
+import {test, run, assertDeepEqual, assertEqual, assertTrue} from '../lib/assert.js';
 import {detectBackend, BACKEND_DISABLED} from '../../backends/index.js';
 
 const names = (...list) => new Set(list);
@@ -34,7 +34,7 @@ test('hyprpaper on sway refused', () => {
         'hyprpaper is supported only on Hyprland. Use awww on niri.');
 });
 test('hyprpaper on hyprland', () => {
-    assertEqual(detectBackend('hyprland', names('hyprpaper')).name, 'hyprpaper');
+    assertEqual(detectBackend('hyprland', names('hyprpaper'), new Set()).name, 'hyprpaper');
 });
 test('awww wins over hyprpaper', () => {
     assertEqual(detectBackend('hyprland', names('hyprpaper', 'awww-daemon')).name, 'awww');
@@ -67,5 +67,13 @@ test('disabled pair refused', () => {
         'awww on niri is not supported in this version. See the README.');
 });
 test('BACKEND_DISABLED is a Set', () => assertTrue(BACKEND_DISABLED instanceof Set));
+// hyprpaper 0.8.5 makes a new surface at each change, and Hyprland shows its background
+// or a fade between the pictures (docs/decisions/2026-12-12-backend-update-method.md).
+test('hyprpaper on Hyprland is turned off in this version', () => {
+    assertDeepEqual([...BACKEND_DISABLED], ['hyprland/hyprpaper']);
+    assertEqual(message(() => detectBackend('hyprland', names('hyprpaper'))),
+        'hyprpaper on Hyprland is not supported in this version. See the README.');
+    assertEqual(detectBackend('hyprland', names('hyprpaper', 'awww-daemon')).name, 'awww');
+});
 
 run();

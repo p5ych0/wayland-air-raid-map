@@ -3,7 +3,10 @@ import {makeAwww} from './awww.js';
 import {hyprpaper} from './hyprpaper.js';
 
 // 'compositor/backend' pairs that are turned off in this version.
-export const BACKEND_DISABLED = new Set();
+// hyprland/hyprpaper: hyprpaper 0.8.5 makes a new surface at each change, so Hyprland shows
+// its background color or a fade between two pictures. No method of hyprpaper 0.8.5 changes
+// the picture in place (docs/decisions/2026-12-12-backend-update-method.md).
+export const BACKEND_DISABLED = new Set(['hyprland/hyprpaper']);
 
 const DISPLAY = {hyprland: 'Hyprland', sway: 'Sway', niri: 'niri'};
 
