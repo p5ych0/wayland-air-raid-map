@@ -177,6 +177,12 @@ cd wayland-air-raid-map
 The install prints `wayland-air-raid-map: installed.` The wallpaper shows
 the map within a few seconds.
 
+Run the install in a terminal of the running session. A tmux or ssh shell of
+an earlier session can keep the socket variable of a compositor that is gone.
+Then the install stops with
+`the Sway socket is not live; run ./install.sh from a terminal in the running session`
+(or the name of your compositor).
+
 To see the timer and the last runs:
 
 ```sh
