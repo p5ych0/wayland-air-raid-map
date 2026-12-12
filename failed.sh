@@ -61,17 +61,40 @@ for pair in awww-daemon:awww swww-daemon:swww; do
     fi
 done
 
+# hyprpaper has no fill color: "contain" fills the rest of the monitor with black. The
+# install draws banner-<W>x<H>.png next to the banner for each monitor size (physical
+# pixels after rotation), so show that file with "cover". A monitor without such a file
+# (added after the install) gets the small banner with "contain".
 if [ "$compositor" = hyprland ] && running hyprpaper; then
     case $banner in
         *,*) fail "the banner path has a comma: $banner" 2 ;;
     esac
     monitors=$(hyprctl monitors 2>&1) || fail "hyprctl monitors failed: $(oneline "$monitors")"
-    names=$(printf '%s\n' "$monitors" | sed -n 's/^Monitor \([^ ]*\) (ID [0-9]*):.*/\1/p')
+    # One "<name> <W>x<H>" line for each monitor. The mode line comes after the
+    # "Monitor" line; an odd transform turns the monitor by 90 or 270 degrees.
+    sizes=$(printf '%s\n' "$monitors" | awk '
+        function flush() { if (name != "") print name, (transform % 2 ? h "x" w : w "x" h) }
+        /^Monitor [^ ]* \(ID [0-9]*\):/ { flush(); name = $2; w = ""; h = ""; transform = 0; next }
+        name != "" && w == "" && match($0, /^[ \t]*[0-9]+x[0-9]+@/) {
+            split(substr($0, RSTART, RLENGTH - 1), size, "x"); sub(/^[ \t]*/, "", size[1])
+            w = size[1]; h = size[2]; next
+        }
+        name != "" && /^[ \t]*transform: [0-9]+/ { transform = $2 + 0 }
+        END { flush() }')
+    dir=${banner%/*}
     errors=
-    for output in $names; do
-        message=$(hyprctl hyprpaper wallpaper "$output, $banner, contain" 2>&1) ||
+    while read -r output size; do
+        [ -n "$output" ] || continue
+        if [ -f "$dir/banner-$size.png" ]; then
+            request="$output, $dir/banner-$size.png, cover"
+        else
+            request="$output, $banner, contain"
+        fi
+        message=$(hyprctl hyprpaper wallpaper "$request" 2>&1) ||
             errors="$errors $output: $(oneline "$message");"
-    done
+    done <<SIZES
+$sizes
+SIZES
     [ -z "$errors" ] || fail "hyprctl hyprpaper wallpaper failed:$errors"
 fi
 exit 0

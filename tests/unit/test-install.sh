@@ -51,7 +51,10 @@ if [ "\$1" = -c ]; then exec "$real_gjs" "\$@"; fi
 case \$2 in
     */updater/check-deps.js) exit 0 ;;
     */updater/own-picture.js) exec "$real_gjs" "\$@" ;;
-    */updater/banner.js) : > "\$3"; exit 0 ;;
+    */updater/banner.js)
+        dir=\$(dirname "\$3"); : > "\$3"; shift 3
+        for size in "\$@"; do : > "\$dir/banner-\$size.png"; done
+        exit 0 ;;
     */updater/install-cli.js) ;;
     *) exit 9 ;;
 esac
@@ -60,6 +63,9 @@ case \$3 in
         if [ -e "\$FAKE/detect.err" ]; then cat "\$FAKE/detect.err" >&2; exit 1; fi
         cat "\$FAKE/detect.json" ;;
     save) cat "\$FAKE/save.json" ;;
+    banner-sizes)
+        if [ -e "\$FAKE/banner-sizes.fail" ]; then echo "wayland-air-raid-map: hyprctl -j monitors failed" >&2; exit 1; fi
+        cat "\$FAKE/banner-sizes.json" ;;
     startline|startline-for)
         if [ "\$3" = startline-for ] && [[ \$4 != */wayland-air-raid-map/start ]]; then
             cat "\$FAKE/startline-for.json"; exit 0
@@ -161,6 +167,7 @@ new_case() {
     printf 'ID=arch\n' > "$c/os-release"
     echo '{"compositor":"sway","backend":"awww"}' > "$c/detect.json"
     echo '{"backend":"awww","outputs":{"eDP-1":"/p/first.png"}}' > "$c/save.json"
+    echo '{"sizes":"1920x1080 2560x1440"}' > "$c/banner-sizes.json"
     printf '%s' "$c/home/.config/sway/config" > "$c/startline.file"
     printf '%s' "exec $c/home/.local/share/wayland-air-raid-map/start" > "$c/startline.line"
     app="$c/home/.local/share/wayland-air-raid-map"
@@ -328,8 +335,13 @@ check_true 'no systemd user session changes nothing' test ! -e "$c/home/.local"
 new_case install
 run_install
 check 'install: status' 0 "$code"
-check 'install copies only runtime files' 'LICENSE backends banner.png compositors core failed.sh start updater' \
+check 'install copies only runtime files, and draws the banners' \
+    'LICENSE backends banner-1920x1080.png banner-2560x1440.png banner.png compositors core failed.sh start updater' \
     "$(cd "$app" && echo *)"
+check 'install: one full-size banner for each monitor size (hyprpaper "contain" fills with black)' \
+    "gjs -m $root/updater/install-cli.js banner-sizes
+gjs -m $app.new/updater/banner.js $app.new/banner.png 1920x1080 2560x1440" \
+    "$(grep -e 'banner-sizes' -e 'banner.js' "$c/log")"
 check 'install: start is executable' '-rwxr-xr-x' "$(stat -c %A "$app/start")"
 check 'install: start is start.sh.in' '' "$(cmp "$root/start.sh.in" "$app/start" 2>&1)"
 check 'install: units' 'wayland-air-raid-map-failed.service wayland-air-raid-map.service wayland-air-raid-map.timer' \
@@ -355,6 +367,16 @@ check 'install: start line message' "Add this line to ~/.config/sway/config. It 
 check_true 'install: the config is not created' test ! -e "$config"
 check_true 'install: no start-line record' test ! -e "$state/start-line"
 check_true 'install: no new or old program left' test ! -e "$app.new" -a ! -e "$app.old"
+
+# Without the monitor sizes, the install draws only the small banner, and goes on.
+new_case banner-sizes-fail
+touch "$c/banner-sizes.fail"
+run_install
+check 'banner sizes fail: status' 0 "$code"
+check 'banner sizes fail: only the small banner' 'banner.png' "$(cd "$app" && echo banner*)"
+check 'banner sizes fail: a warning' \
+    'wayland-air-raid-map: warning: cannot read the monitor sizes: the failure banner of hyprpaper gets a black border' \
+    "$(grep 'monitor sizes' "$c/err")"
 
 # The start line works from the next login: no compositor reload runs it.
 new_case hyprland-message

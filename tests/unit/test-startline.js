@@ -215,6 +215,29 @@ test('cli restore without a file or with bad JSON fails', async () => {
     assertEqual((await runCli(['restore', '/f'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon']), readFile: () => '{x'}))).status, 1);
 });
 
+// The sizes of the full-size failure banners (updater/banner.js, failed.sh): the unique
+// physical sizes of the monitors, without the ones above the picture size cap.
+test('cli banner-sizes gives the physical monitor sizes once each', async () => {
+    const rotated = JSON.stringify([
+        {name: 'DP-1', width: 1920, height: 1200, scale: 1.25, transform: 1},
+        {name: 'DP-2', width: 3840, height: 2160, scale: 2, transform: 0}]);
+    const r = await runCli(['banner-sizes'], opts({HYPRLAND_INSTANCE_SIGNATURE: 'x'}, [
+        [/^hyprctl -j monitors$/, {stdout: rotated}]]));
+    assertEqual(r.status, 0);
+    assertDeepEqual(out(r), {sizes: '1200x1920 3840x2160'});
+    const same = JSON.stringify([
+        {name: 'A', width: 1920, height: 1080, scale: 1, transform: 0},
+        {name: 'B', width: 1920, height: 1080, scale: 2, transform: 0},
+        {name: 'C', width: 7680, height: 4320, scale: 1, transform: 0}]);
+    const r2 = await runCli(['banner-sizes'], opts({HYPRLAND_INSTANCE_SIGNATURE: 'x'}, [[/^hyprctl/, {stdout: same}]]));
+    assertDeepEqual(out(r2), {sizes: '1920x1080'});
+});
+test('cli banner-sizes fails when the monitor list fails', async () => {
+    const r = await runCli(['banner-sizes'], opts({HYPRLAND_INSTANCE_SIGNATURE: 'x'}, [[/^hyprctl/, {status: 1, stderr: 'boom'}]]));
+    assertEqual(r.status, 1);
+    assertEqual(r.stdout, '');
+});
+
 test('cli startline-for gives the compositor and the line for another command, target or not', async () => {
     const r = await runCli(['startline-for', 'awww-daemon'], opts({SWAYSOCK: '/s', HOME}, [
         [/is-active/, {stdout: 'active\n'}],

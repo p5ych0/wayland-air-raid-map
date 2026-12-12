@@ -570,12 +570,25 @@ recover_failed_install() {
     exit "$status"
 }
 
+# The physical sizes of the monitors ("<W>x<H> ..."), for the full-size banners. Without
+# them, failed.sh shows the small banner, and hyprpaper fills the rest with black.
+banner_sizes() {
+    local json sizes
+    if ! json=$(cli banner-sizes 2> /dev/null) || ! sizes=$(json_fields "$json" sizes 2> /dev/null) ||
+        [[ ! $sizes =~ ^[0-9x\ ]*$ ]]; then
+        warn "cannot read the monitor sizes: the failure banner of hyprpaper gets a black border"
+        return 0
+    fi
+    printf '%s\n' "$sizes"
+}
+
 # Step 6: build the program in NEW and swap it in with renames. Until the swap, the
 # old program is not changed, so a failed copy (for example a full disk) leaves the
 # old program working. A run that starts during the swap fails, so stop the timer and
 # a run in progress first; step 9 starts the timer again, or the EXIT trap does.
 install_program() {
     local item
+    local -a sizes
     trap recover_failed_install EXIT
     # Without these traps, bash runs the EXIT trap at once on SIGHUP or SIGTERM, with a
     # child still running and with status 0.
@@ -605,7 +618,10 @@ install_program() {
     done
     cp "$SOURCE/start.sh.in" "$NEW/start"
     chmod 755 "$NEW/start"
-    "$GJS" -m "$NEW/updater/banner.js" "$NEW/banner.png"
+    # hyprpaper has no fill color ("contain" fills with black), so failed.sh shows a
+    # banner of the full monitor size with "cover": draw one for each monitor size.
+    read -ra sizes <<< "$(banner_sizes)"
+    "$GJS" -m "$NEW/updater/banner.js" "$NEW/banner.png" "${sizes[@]}"
     # From here the program in APPDIR is not complete until the units are written.
     program_broken=1
     if [ -e "$APPDIR" ] || [ -L "$APPDIR" ]; then

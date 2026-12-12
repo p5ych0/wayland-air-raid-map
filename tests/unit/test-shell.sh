@@ -82,6 +82,35 @@ check "failed.sh with hyprpaper sets each output" \
 hyprctl [hyprpaper] [wallpaper] [DP-1, /b/banner.png, contain]
 hyprctl [hyprpaper] [wallpaper] [HDMI-A-1, /b/banner.png, contain]" "$(calls)"
 
+# hyprpaper 0.8.5 "contain" fills the rest of the monitor with black. The install draws a
+# full-size banner for each monitor size next to banner.png (banner-<W>x<H>.png, the
+# physical size after the transform); failed.sh shows it with "cover" (spec 5.7).
+mkdir -p "$tmp/app"
+: > "$tmp/app/banner.png"
+: > "$tmp/app/banner-1920x1080.png"
+run_failed "hyprpaper" "$tmp/app/banner.png" "${hypr_env[@]}"
+check "failed.sh with hyprpaper shows the banner of the monitor size with cover" \
+    "hyprctl [monitors]
+hyprctl [hyprpaper] [wallpaper] [DP-1, $tmp/app/banner-1920x1080.png, cover]
+hyprctl [hyprpaper] [wallpaper] [HDMI-A-1, $tmp/app/banner-1920x1080.png, cover]" "$(calls)"
+check "failed.sh with hyprpaper and full-size banners: exit" 0 "$(cat "$tmp/code")"
+# A rotated monitor (transform 1, 3 or odd) has the size with width and height swapped. A
+# size without a banner (a monitor added after the install) gets banner.png with contain.
+cp "$tmp/monitors.txt" "$tmp/monitors-two.txt"
+{
+    printf 'Monitor DP-2 (ID 0):\n\t2560x1440@59.95100 at 0x0\n\tdescription: Fake\n\tscale: 1.25\n\ttransform: 1\n\n'
+    printf 'Monitor DP-3 (ID 1):\n\t1920x1080@60.00000 at 1152x0\n\tscale: 1\n\ttransform: 2\n\n'
+    printf 'Monitor DP-4 (ID 2):\n\t3840x2160@60.00000 at 3072x0\n\tscale: 2\n\ttransform: 0\n\n'
+} > "$tmp/monitors.txt"
+: > "$tmp/app/banner-1440x2560.png"
+run_failed "hyprpaper" "$tmp/app/banner.png" "${hypr_env[@]}"
+check "failed.sh with hyprpaper: rotated monitors and sizes without a banner" \
+    "hyprctl [monitors]
+hyprctl [hyprpaper] [wallpaper] [DP-2, $tmp/app/banner-1440x2560.png, cover]
+hyprctl [hyprpaper] [wallpaper] [DP-3, $tmp/app/banner-1920x1080.png, cover]
+hyprctl [hyprpaper] [wallpaper] [DP-4, $tmp/app/banner.png, contain]" "$(calls)"
+mv "$tmp/monitors-two.txt" "$tmp/monitors.txt"
+
 run_failed "hyprpaper" /b/banner.png SWAYSOCK="$tmp/sway.sock"
 check "failed.sh with hyprpaper on sway does nothing" "0|" "$(cat "$tmp/code")|$(calls)"
 

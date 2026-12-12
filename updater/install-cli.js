@@ -10,13 +10,16 @@
 //                       the graphical-session.target check: always needed. For
 //                       awww-daemon (the target does not start it), and for the start
 //                       command when the user gives --add-start-line.
+//   banner-sizes     -> {sizes: "<W>x<H> ..."}: the physical sizes of the monitors, once
+//                       each, for the full-size failure banners (updater/banner.js)
 //   save             -> {backend, outputs}: the wallpaper now, for uninstall
 //   restore <file>   -> gives the saved wallpaper back; fails if a saved picture is missing
 // Success: JSON on stdout, exit 0. Failure: one line on stderr, exit 1.
 import GLib from 'gi://GLib';
 import System from 'system';
 import {detectBackend} from '../backends/index.js';
-import {detectCompositor} from '../compositors/index.js';
+import {detectCompositor, readMonitors} from '../compositors/index.js';
+import {PIXEL_CAP} from '../core/layout.js';
 import {realRunner} from './command.js';
 import {processNames} from './processes.js';
 import {startLine, startTarget} from './startline.js';
@@ -113,6 +116,13 @@ export async function runCli(argv, {env, runner, procNames, readFile}) {
         case 'startline-for':
             if (!args[0]) throw new Error('startline-for needs a command.');
             return ok({compositor: requireCompositor(env).name, ...await startLineCommand({env, runner, readFile}, args[0])});
+        case 'banner-sizes': {
+            // A banner above the picture size cap is not drawn: failed.sh then shows the
+            // small banner on that monitor.
+            const monitors = await readMonitors(requireCompositor(env), runner, env);
+            const sizes = new Set(monitors.filter(m => m.width * m.height <= PIXEL_CAP).map(m => `${m.width}x${m.height}`));
+            return ok({sizes: [...sizes].join(' ')});
+        }
         case 'save': {
             const compositor = requireCompositor(env);
             const backend = detectBackend(compositor.name, procNames);
@@ -142,7 +152,7 @@ export async function runCli(argv, {env, runner, procNames, readFile}) {
             return ok({restored});
         }
         default:
-            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, startline-for <command>, save or restore <file>.`);
+            throw new Error(`Unknown command: ${command ?? '(none)'}. Use detect, startline, startline-for <command>, banner-sizes, save or restore <file>.`);
         }
     } catch (e) {
         return fail(messageOf(e));
