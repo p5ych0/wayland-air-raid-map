@@ -92,7 +92,8 @@ const START = 1797000000;
 // Options of the updater role: bad: the indexes of runs that fail; journal: the text of
 // journal.txt (null: no file); changeEvery: a new picture every n runs (default 2);
 // peak: the MemoryPeak in bytes of run n; cpuNs: the CPUUsageNSec of run n; skipRun: true
-// for the indexes of runs that are not there.
+// for the indexes of runs that are not there; noStart: true for the indexes of runs with an
+// empty start_epoch.
 // Options of the control role: setEvery: the seconds between two sets (default 60);
 // badSet: true for the set numbers that fail.
 const JOURNAL = '2026-12-12T00:00:15.000000+00:00 host systemd[400]: Started wayland-air-raid-map.service.\n';
@@ -112,6 +113,7 @@ function soakFiles({updater = {}, control = {}, info = null, alone = null, noCon
     for (const [name, , , role, period, options] of roles) {
         const {pss = () => 0, cpu = 0.002, pid = () => 4242, bad = [], journal = JOURNAL, changeEvery = 2,
             peak = () => 40 * 1048576, cpuNs = () => 150000000, skipRun = () => false, skipSample = () => false,
+            noStart = () => false,
             setEvery = period, badSet = () => false, cpuAt = t => (cpu * t).toFixed(2), pssAt = t => 60000 + pss(t)} = options;
         const samples = [], runs = [], sets = [];
         for (let t = 0; t <= covered; t += 60) {
@@ -122,7 +124,7 @@ function soakFiles({updater = {}, control = {}, info = null, alone = null, noCon
         if (role.startsWith('updater')) {
             for (let n = 0, t = 15; t <= covered - 15; t += 30, n++) {
                 if (skipRun(n)) continue;
-                runs.push([START + t, 'wayland-air-raid-map.service', `run-${n}`, bad.includes(n) ? 'exit-code' : 'success',
+                runs.push([noStart(n) ? '' : START + t, 'wayland-air-raid-map.service', `run-${n}`, bad.includes(n) ? 'exit-code' : 'success',
                     bad.includes(n) ? 1 : 0, '0.300', peak(n), 0, cpuNs(n),
                     `picture-1920x1080@1.png:${1000 + Math.floor(n / changeEvery)}`]);
             }
@@ -474,6 +476,44 @@ test('runs.tsv without its beginning fails check 4', () => {
     assertEqual(verdictOf(soak({updater: {skipRun: n => n < 4}}), FIRST_RUN), 'PASS');
     assertEqual(verdictOf(soak({updater: {skipRun: n => n < 5}}), FIRST_RUN), 'FAIL');
     assertEqual(verdictOf(soak(), FIRST_RUN), 'PASS');
+});
+
+test('a run with an empty start_epoch does not count as the first run', () => {
+    // The first 10 runs (up to 285 s) have no start time: the first real start is at 315 s.
+    const result = soak({updater: {noStart: n => n < 10}});
+    assertEqual(verdictOf(result, FIRST_RUN), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
+    // One run with no start time among good runs: the rule uses the others.
+    assertEqual(verdictOf(soak({updater: {noStart: n => n === 3}}), FIRST_RUN), 'PASS');
+});
+
+const NO_START = 'sway-updater: a run of runs.tsv has a start time';
+
+test('runs.tsv with no start time fails: at the end, and after 10 minutes while the soak runs', () => {
+    const none = {noStart: () => true};
+    const final = soak({updater: none});
+    assertEqual(verdictOf(final, NO_START), 'FAIL');
+    assertEqual(final.status, 1, 'exit status');
+    assertEqual(verdictOf(soak({updater: none, done: false}), NO_START), 'FAIL');
+    // 9 minutes of a running soak: PENDING.
+    const early = soak({updater: none, hours: 0.15, done: false});
+    assertTrue(early.lines.some(line => line.startsWith(`PENDING: ${NO_START}`)), early.output);
+    assertTrue(!early.lines.some(line => line.startsWith(`FAIL: ${NO_START}`)), early.output);
+    assertTrue(!soak().lines.some(line => line.includes(NO_START)), 'no line when the runs have start times');
+});
+
+const ALONE_DAEMON = 'niri-updater: awww-daemon runs with one PID in this role for the whole soak';
+
+test('an updater-only role fails when its wallpaper program is missing from a sample or changes its PID', () => {
+    assertEqual(verdictOf(soak({alone: {}}), ALONE_DAEMON), 'PASS');
+    // Missing from the samples after 1 h (PID 0, no PSS).
+    const missing = soak({alone: {pid: t => (t > 3600 ? 0 : 4242), pssAt: t => (t > 3600 ? '' : 60000)}});
+    assertEqual(verdictOf(missing, ALONE_DAEMON), 'FAIL');
+    assertEqual(missing.status, 1, 'exit status');
+    // A new PID after 2 h.
+    const restart = soak({alone: {pid: t => (t >= 7200 ? 5151 : 4242)}});
+    assertEqual(verdictOf(restart, ALONE_DAEMON), 'FAIL');
+    assertEqual(restart.status, 1, 'exit status');
 });
 
 const NO_DAEMON = 'niri-updater: no usable wallpaper-program samples';

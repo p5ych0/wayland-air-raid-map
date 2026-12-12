@@ -21,7 +21,8 @@
 //   hyprpaper-control) is information only: its numbers are printed, not judged, and its
 //   data problems are WARNING lines. An updater-only role (the 1-hour run of another pair)
 //   has no control: it gets the data checks, check 4, the picture-change rule of check 5
-//   (at least 10 changes per hour) and the CPU data rule; with fewer than 2 usable
+//   (at least 10 changes per hour), the CPU data rule and the rule that its wallpaper
+//   program is in every sample with one PID; with fewer than 2 usable
 //   samples of its wallpaper program, it fails (PENDING in the first 10 minutes while the
 //   soak runs); the numbers of its wallpaper
 //   program are printed, with a REVIEW line for 1 % of one core or more, or a PSS rise
@@ -32,8 +33,9 @@
 //   Data (each role): no "aborted" file; no gap between samples above 150 s; the first
 //   sample at most 150 s after the start of the role (also while the soak runs); at the
 //   end, the samples cover the planned seconds of the role (90 s slack).
-//   Check 4 (each updater role): the first run of runs.tsv at most 150 s after the start
-//   of the role; no gap between run starts above 90 s (with the gaps
+//   Check 4 (each updater role): a run of runs.tsv has a start time (PENDING in the first
+//   10 minutes while the soak runs); the first run of runs.tsv (rows with a start time) at
+//   most 150 s after the start of the role; no gap between run starts above 90 s (with the gaps
 //   from the first sample to the first run and from the last run to the last sample);
 //   at least 90 % of the runs that 30 s steps allow (one run of slack); at least 90 % of
 //   the runs succeed (result "success" and status 0); MemoryPeak for
@@ -177,6 +179,7 @@ const SETS_SHARE = 0.1;         // the good control sets against the updater pic
 const MIN_CHANGES_PER_H = 10;   // picture changes of the updater per hour
 const MAX_FAILED_SETS = 0.01;   // the share of control sets that fail
 const ALONE_PENDING_S = 600;    // an updater-only role with no daemon sample is PENDING before this
+const NO_RUN_PENDING_S = 600;   // runs.tsv with no start time is PENDING before this
 const MIN_TREND_RUNS = 100;    // while the soak runs, the MemoryPeak trend waits for these runs
 const SERVICE = 'wayland-air-raid-map.service';
 const FAILED = 'wayland-air-raid-map-failed.service';
@@ -241,14 +244,22 @@ function runChecks(role, final) {
     const banners = role.runs.filter(r => r.unit === FAILED && inTime(r));
     const runTime = to - from;
     print(`updater runs of ${role.name} (check 4; ${SERVICE}):`);
+    // The beginning of runs.tsv: the first run of the file, against the start of the role.
+    // A row with an empty start_epoch does not count (Math.min would read it as 0).
+    const runStarts = role.runs.filter(r => r.unit === SERVICE && Number.isFinite(r.start_epoch)).map(r => r.start_epoch);
+    if (runStarts.length === 0) {
+        const text = `${role.name}: a run of runs.tsv has a start time`;
+        const elapsed = role.samples[role.samples.length - 1].elapsed_s;
+        if (!final && elapsed < NO_RUN_PENDING_S) pendingLine(text);
+        else verdict(false, text);
+    }
     if (runs.length === 0) {
         print('  no runs');
         verdict(false, `${role.name}: the timer runs the updater`);
         return;
     }
-    // The beginning of runs.tsv: the first run of the file, against the start of the role.
     const roleStart = role.samples[0].epoch - role.samples[0].elapsed_s;
-    const firstRun = Math.min(...role.runs.filter(r => r.unit === SERVICE).map(r => r.start_epoch)) - roleStart;
+    const firstRun = Math.min(...runStarts) - roleStart;
     verdict(firstRun <= MAX_SAMPLE_GAP_S,
         `${role.name}: the first run starts at most ${MAX_SAMPLE_GAP_S} s after the start (${firstRun} s)`);
     const bad = runs.filter(r => r.result !== 'success' || r.status !== 0);
@@ -490,6 +501,10 @@ function aloneRole(role, final) {
         return;
     }
     cpuDataVerdict(role, r);
+    // As in check 5 of a pair: the wallpaper program is in every sample, with one PID.
+    verdict(r.restarts === 0 && r.alive === r.samples,
+        `${role.name}: ${role.daemon} runs with one PID in this role for the whole soak ` +
+        `(PID changes ${r.restarts}; samples without it ${r.samples - r.alive})`);
     print(`INFO: ${role.name}: ${role.daemon} PSS rise ${fixed(r.rise, 0)} KB (${fixed(r.rise / UNIT_KB, 2)} units), ` +
         `trend ${fixed(r.pss)} KB/h, CPU ${fixed(r.cpuShare, 3)} % of one core, PID changes ${r.restarts}`);
     if (!(r.cpuShare < 1))
