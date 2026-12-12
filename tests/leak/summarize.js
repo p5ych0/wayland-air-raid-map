@@ -51,13 +51,17 @@
 //   must be known. REVIEW does not change the exit status.
 //   Check 5 (each pair; the samples of the wallpaper program, every 60 s, up to the
 //   shorter of the two roles): the wallpaper program runs with one PID in both roles
-//   for the whole soak; the PSS plateau rule: the largest PSS in the second half after
-//   the warm-up minus the largest in the first half, minus the same rise of the
+//   for the whole soak; the PSS plateau rule: the largest PSS that 2 consecutive samples
+//   reach in the second half after the warm-up (the largest min(s[i], s[i+1]); with 2
+//   samples or fewer in a half, the largest single value) minus the same value of the first
+//   half, minus the same rise of the
 //   control (0 if the control falls), is at most 1 unit (8,100 KB, one 1920x1080 RGBA picture buffer); the
 //   CPU time of the wallpaper program is known in both roles (samples with an empty cpu_s
 //   do not count) and does not fall; the wallpaper program of the updater role uses less
 //   than 1 % of one core on average.
-//   An INFO line gives the median PSS of each half for both roles: the final judgment
+//   An INFO line gives the largest single PSS of each half for both roles (a spike of one
+//   sample, for example the picture buffer of `awww img`, stays visible). An INFO line
+//   gives the median PSS of each half for both roles: the final judgment
 //   compares these rows too, because one peak can hide a rise from the rule.
 //   The trends of PSS, anonymous PSS, shmem PSS and RSS are printed; an added PSS trend
 //   in the second half above 1 unit per day (337.5 KB/h) is a REVIEW line. The picture
@@ -121,6 +125,18 @@ function kindSlope(xs, ys, kinds) {
 
 function maxBy(items, key) {
     return items.reduce((best, item) => (key(item) > key(best) ? item : best));
+}
+
+// The largest PSS that PEAK_SAMPLES consecutive samples all reach: the largest over i of
+// min(s[i], s[i+1]) (the sample with the smaller value). One sample while awww-daemon holds
+// the shm buffer of a new picture (during `awww img`) is not growth. With PEAK_SAMPLES
+// samples or fewer, the largest single value.
+const PEAK_SAMPLES = 2;
+function sustainedPeak(list) {
+    if (list.length <= PEAK_SAMPLES) return maxBy(list, s => s.pss_kb);
+    const lows = list.slice(0, list.length - PEAK_SAMPLES + 1).map((_, i) =>
+        list.slice(i, i + PEAK_SAMPLES).reduce((low, s) => (s.pss_kb < low.pss_kb ? s : low)));
+    return maxBy(lows, s => s.pss_kb);
 }
 
 let failed = false;
@@ -441,9 +457,11 @@ function daemonSummary(role, cut, warmup) {
     const late = alive.filter(s => s.elapsed_s >= warmup);
     const use = late.length >= 2 ? late : alive;
     const mid = (use[0].elapsed_s + use[use.length - 1].elapsed_s) / 2;
+    const firstUse = use.filter(s => s.elapsed_s < mid), secondUse = use.filter(s => s.elapsed_s >= mid);
     const largest = list => (list.length ? maxBy(list, s => s.pss_kb) : null);
-    const firstHalf = largest(use.filter(s => s.elapsed_s < mid));
-    const secondHalf = largest(use.filter(s => s.elapsed_s >= mid));
+    const sustained = list => (list.length ? sustainedPeak(list) : null);
+    const firstHalf = sustained(firstUse), secondHalf = sustained(secondUse);
+    const rawFirst = largest(firstUse), rawSecond = largest(secondUse);
     const trend = (rows, key) => (rows.length >= 2 ? slope(rows.map(s => hours(s.elapsed_s)), rows.map(s => s[key])) : NaN);
     const first = alive[0], last = alive[alive.length - 1];
     const seconds = last.elapsed_s - first.elapsed_s;
@@ -454,10 +472,11 @@ function daemonSummary(role, cut, warmup) {
     const result = {
         name: role.name, samples: samples.length, alive: alive.length, restarts: pids.size - 1, seconds,
         rise: firstHalf && secondHalf ? secondHalf.pss_kb - firstHalf.pss_kb : NaN, firstHalf, secondHalf,
+        rawRise: rawFirst && rawSecond ? rawSecond.pss_kb - rawFirst.pss_kb : NaN, rawFirst, rawSecond,
         pss: trend(use, 'pss_kb'), anon: trend(use, 'pss_anon_kb'), shmem: trend(use, 'pss_shmem_kb'), rss: trend(use, 'rss_kb'),
         lateSlope: trend(use.filter(s => s.elapsed_s >= mid), 'pss_kb'),
-        firstMedian: median(use.filter(s => s.elapsed_s < mid).map(s => s.pss_kb)),
-        secondMedian: median(use.filter(s => s.elapsed_s >= mid).map(s => s.pss_kb)),
+        firstMedian: median(firstUse.map(s => s.pss_kb)),
+        secondMedian: median(secondUse.map(s => s.pss_kb)),
         cpu, cpuSeconds, cpuShare: cpu / cpuSeconds * 100,
         load: median(samples.map(s => s.load1).filter(Number.isFinite)),
     };
@@ -468,8 +487,9 @@ function daemonSummary(role, cut, warmup) {
         `max ${Math.max(...alive.map(s => s.pss_kb))}; anonymous: first ${first.pss_anon_kb}, last ${last.pss_anon_kb}; ` +
         `shmem: first ${first.pss_shmem_kb}, last ${last.pss_shmem_kb}; RSS: first ${first.rss_kb}, last ${last.rss_kb}`);
     const at = s => (s ? `${s.pss_kb} KB (at ${hms(s.elapsed_s)})` : 'no sample');
-    print(`  after the ${hms(warmup)} warm-up (${use.length} samples): largest PSS in the first half ${at(firstHalf)}, ` +
-        `in the second half ${at(secondHalf)}; rise ${fixed(result.rise, 0)} KB`);
+    print(`  after the ${hms(warmup)} warm-up (${use.length} samples): largest PSS of ${PEAK_SAMPLES} consecutive ` +
+        `samples in the first half ${at(firstHalf)}, in the second half ${at(secondHalf)}; rise ${fixed(result.rise, 0)} KB; ` +
+        `largest single PSS: ${at(rawFirst)}, ${at(rawSecond)}; rise ${fixed(result.rawRise, 0)} KB`);
     print(`  trends KB/h: PSS ${fixed(result.pss)}, anonymous ${fixed(result.anon)}, shmem ${fixed(result.shmem)}, ` +
         `RSS ${fixed(result.rss)}; PSS in the second half ${fixed(result.lateSlope)}`);
     print(`  CPU: ${fixed(cpu, 2)} s in ${fixed(cpuSeconds, 0)} s (${fixed(result.cpuShare, 3)} % of one core); ` +
@@ -526,12 +546,18 @@ function pairChecks(updater, control, final) {
     print(`  added rise ${fixed(added, 0)} KB (${fixed(added / UNIT_KB, 2)} units); the limit is ` +
         `${RISE_LIMIT_UNITS} unit (${RISE_LIMIT_UNITS * UNIT_KB} KB)`);
     verdict(Number.isFinite(added) && added <= RISE_LIMIT_UNITS * UNIT_KB,
-        `${updater.name}: ${updater.daemon} PSS: the rise of the largest value from the first to the second half, ` +
-        `minus the rise of the control, is at most ${RISE_LIMIT_UNITS} unit (added rise ${fixed(added, 0)} KB)`);
-    // The rule uses the largest values; the medians show a rise that a peak can hide.
-    const halves = r => `${r.name} ${fixed(r.firstMedian, 0)} -> ${fixed(r.secondMedian, 0)} ` +
-        `(${r.secondMedian - r.firstMedian >= 0 ? '+' : ''}${fixed(r.secondMedian - r.firstMedian, 0)})`;
-    print(`INFO: ${updater.name}: median PSS KB of the halves after the warm-up: ${halves(u)}; ${halves(c)}`);
+        `${updater.name}: ${updater.daemon} PSS: the rise of the largest value of ${PEAK_SAMPLES} consecutive samples ` +
+        `from the first to the second half, minus the rise of the control, is at most ${RISE_LIMIT_UNITS} unit ` +
+        `(added rise ${fixed(added, 0)} KB)`);
+    // The rule uses the largest values, not the medians, because a median can hide a peak
+    // rise; but each largest value must last 2 consecutive samples (sustainedPeak), because
+    // one sample during a picture transfer is not growth. An INFO line keeps the single
+    // largest values visible. The medians show a rise that a peak can hide.
+    const halves = (r, a, b) => `${r.name} ${fixed(a, 0)} -> ${fixed(b, 0)} (${b - a >= 0 ? '+' : ''}${fixed(b - a, 0)})`;
+    const raw = r => halves(r, r.rawFirst?.pss_kb ?? NaN, r.rawSecond?.pss_kb ?? NaN);
+    print(`INFO: ${updater.name}: the largest single PSS KB of the halves after the warm-up: ${raw(u)}; ${raw(c)}`);
+    const medians = r => halves(r, r.firstMedian, r.secondMedian);
+    print(`INFO: ${updater.name}: median PSS KB of the halves after the warm-up: ${medians(u)}; ${medians(c)}`);
     const addedSlope = u.lateSlope - c.lateSlope;
     print(`  added PSS trend in the second half: ${fixed(addedSlope)} KB/h (review above ${fixed(SLOPE_REVIEW_KB_H)} KB/h)`);
     if (addedSlope > SLOPE_REVIEW_KB_H)
@@ -569,7 +595,8 @@ function aloneRole(role, final) {
     verdict(r.restarts === 0 && r.alive === r.samples,
         `${role.name}: ${role.daemon} runs with one PID in this role for the whole soak ` +
         `(PID changes ${r.restarts}; samples without it ${r.samples - r.alive})`);
-    print(`INFO: ${role.name}: ${role.daemon} PSS rise ${fixed(r.rise, 0)} KB (${fixed(r.rise / UNIT_KB, 2)} units), ` +
+    print(`INFO: ${role.name}: ${role.daemon} PSS rise ${fixed(r.rise, 0)} KB (${fixed(r.rise / UNIT_KB, 2)} units; ` +
+        `of the single largest values ${fixed(r.rawRise, 0)} KB), ` +
         `trend ${fixed(r.pss)} KB/h, CPU ${fixed(r.cpuShare, 3)} % of one core, PID changes ${r.restarts}`);
     if (!(r.cpuShare < 1))
         print(`REVIEW: ${role.name}: ${role.daemon} uses 1 % of one core or more (${fixed(r.cpuShare, 3)} %)`);
@@ -589,7 +616,8 @@ function infoRole(role) {
     const failedSets = role.sets.filter(s => s.status !== 0).length;
     print(`  sets: ${role.sets.length} every ${role.period} s (${failedSets} failed); PSS per set: ` +
         `${fixed(r.pss * hours(role.period))} KB from the trend`);
-    print(`INFO: ${role.name}: ${role.daemon} PSS rise ${fixed(r.rise, 0)} KB (${fixed(r.rise / UNIT_KB, 2)} units), ` +
+    print(`INFO: ${role.name}: ${role.daemon} PSS rise ${fixed(r.rise, 0)} KB (${fixed(r.rise / UNIT_KB, 2)} units; ` +
+        `of the single largest values ${fixed(r.rawRise, 0)} KB), ` +
         `trend ${fixed(r.pss)} KB/h, CPU ${fixed(r.cpuShare, 3)} % of one core`);
 }
 
