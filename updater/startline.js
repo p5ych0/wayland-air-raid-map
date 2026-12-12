@@ -17,7 +17,10 @@ const KDL = ['//', '/-'];
 const SWAY_START = before => /^\s*exec(?:_always)?\s/.test(before);
 const CONF_START = before => /^\s*exec(?:-once)?\s*=/.test(before);
 const KDL_START = before => /^\s*spawn(?:-sh)?-at-startup\s/.test(before);
-const LUA_START = before => before.includes('hl.exec_cmd(') && !before.includes('hl.bind');
+// Lua: only a whole hyprland.start handler on one line. A false "present" is worse than
+// a second start line: systemctl start is idempotent.
+const LUA_START = before => before.includes('hl.on(') && before.includes('hyprland.start') &&
+    before.includes('hl.exec_cmd(') && !before.includes('hl.bind');
 
 // 'v0.57.0' or '0.57.0' to [0, 57]; null if the text has no version.
 function parseVersion(text) {

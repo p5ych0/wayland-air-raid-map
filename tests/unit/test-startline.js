@@ -87,7 +87,7 @@ test('a user-written double-quoted path is present', () => {
     const h = '/home/a b';
     assertEqual(startLine({...base, home: h, cmd: startOf(h), configText: `exec "${startOf(h)}"\n`}).present, true);
     assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.54.0', home: h, cmd: startOf(h), configText: `exec-once = "${startOf(h)}"\n`}).present, true);
-    assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.57.0', home: h, cmd: startOf(h), configText: `hl.exec_cmd("${startOf(h)}")\n`}).present, true);
+    assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.57.0', home: h, cmd: startOf(h), configText: `hl.on("hyprland.start", function() hl.exec_cmd("${startOf(h)}") end)\n`}).present, true);
 });
 test('a generated line is found as present, in every form', () => {
     for (const home of Object.values(odd)) {
@@ -109,7 +109,7 @@ test('a control character in the path throws', () => {
 test('comment markers inside the path are not comments', () => {
     assertEqual(build('hyprland', '/home/a--b', '0.57.0').present, false);
     const h = '/home/a--b';
-    assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.57.0', home: h, cmd: startOf(h), configText: `hl.exec_cmd("${startOf(h)}")`}).present, true);
+    assertEqual(startLine({...base, compositor: 'hyprland', hyprlandVersion: '0.57.0', home: h, cmd: startOf(h), configText: `hl.on("hyprland.start", function() hl.exec_cmd("${startOf(h)}") end)`}).present, true);
     const n = '/home/a//b';
     assertEqual(startLine({...base, compositor: 'niri', home: n, cmd: startOf(n), configText: `spawn-at-startup "${startOf(n)}"`}).present, true);
     const s = '/home/a-b';
@@ -267,10 +267,17 @@ test('only a start line counts as present, not a key binding or another mention'
         [niri, `    spawn-at-startup "${CMD}"`, true],
         [lua, `hl.bind("SUPER + M", function() hl.exec_cmd("${CMD}") end)`, false],
         [lua, `local start = "${CMD}"`, false],
-        [lua, `    hl.exec_cmd("${CMD}")`, true],
+        [lua, `    hl.exec_cmd("${CMD}")`, false],
+        [lua, `hl.on("hyprland.start", function() hl.exec_cmd("${CMD}") end)`, true],
+        [lua, `hl.on("hyprland.start",function()hl.exec_cmd("${CMD}")end) -- start`, true],
+        [lua, `hl.on("workspace.changed", function() hl.exec_cmd("${CMD}") end)`, false],
     ];
     for (const [extra, text, expected] of cases)
         assertEqual(go({...extra, configText: `${text}\n`}).present, expected, text);
+});
+test('lua: hl.exec_cmd in a function body is not present without hl.on("hyprland.start" on the line', () => {
+    const text = `local function start()\n    hl.exec_cmd("${CMD}")\nend\nhl.on("hyprland.start", start)\n`;
+    assertEqual(go({compositor: 'hyprland', hyprlandVersion: '0.57.0', configText: text}).present, false);
 });
 
 run();
