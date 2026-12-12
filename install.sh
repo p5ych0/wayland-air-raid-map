@@ -508,10 +508,19 @@ recover_failed_install() {
     if [ "$installed" -eq 0 ]; then
         # A signal can come after the timer started and before finish_install. Stop
         # the new timer and a run that it started before the files change; the
-        # timer_stopped step below starts the old timer again.
+        # timer_stopped step below starts the old timer again. A run that fails while
+        # it stops queues the failure unit (OnFailure=): stop it in a later call. Units
+        # that are not written yet are not loaded: stop them quietly.
         if [ "$swapped_in" -eq 1 ] || [ "$swapped_out" -eq 1 ] || [ "$units_changed" -eq 1 ]; then
-            systemctl --user stop "$TIMER" "$APP.service" "$APP-failed.service" ||
-                warn "cannot stop $TIMER and its services before the recovery"
+            if [ -e "$UNITDIR/$TIMER" ]; then
+                systemctl --user stop "$TIMER" "$APP.service" ||
+                    warn "cannot stop $TIMER and $APP.service before the recovery"
+                systemctl --user stop "$APP-failed.service" ||
+                    warn "cannot stop $APP-failed.service before the recovery"
+            else
+                systemctl --user stop "$TIMER" "$APP.service" 2> /dev/null || true
+                systemctl --user stop "$APP-failed.service" 2> /dev/null || true
+            fi
         fi
         rm -rf -- "$NEW"
         for name in "${UNITS[@]}"; do

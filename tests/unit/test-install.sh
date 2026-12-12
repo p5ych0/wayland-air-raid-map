@@ -110,10 +110,18 @@ case " $* " in
             rm -f "$FAKE/start.term"
             kill -TERM "$PPID"
         fi ;;
-    *" stop "*wayland-air-raid-map.timer*)
-        [ ! -e "$FAKE/track" ] || rm -f "$FAKE/timer.active"
-        # Did the stop of the three units come before the recovery changed the files?
-        if [[ " $* " == *" wayland-air-raid-map.timer wayland-air-raid-map.service wayland-air-raid-map-failed.service "* ]]; then
+    *" stop "*)
+        # As systemctl: a unit without a unit file is not loaded, and stop fails.
+        for unit in "${@:3}"; do
+            if [ ! -e "$HOME/.config/systemd/user/$unit" ]; then
+                echo "Failed to stop $unit: Unit $unit not loaded." >&2
+                exit 5
+            fi
+        done
+        [[ " $* " != *" wayland-air-raid-map.timer "* ]] || [ ! -e "$FAKE/track" ] || rm -f "$FAKE/timer.active"
+        # Did the stop of the timer and the service come before the recovery changed
+        # the files?
+        if [ "${*:3}" = 'wayland-air-raid-map.timer wayland-air-raid-map.service' ]; then
             # The new units: there, and without the "# old unit" line of a test.
             timer=$HOME/.config/systemd/user/wayland-air-raid-map.timer
             if [ -e "$timer" ] && ! grep -qx '# old unit' "$timer"; then : > "$FAKE/stop.saw-units"; fi
@@ -444,17 +452,20 @@ new_case term-after-start-first
 : > "$c/start.term"
 run_install
 check 'TERM after the start, first install: status' 143 "$code"
-stop_all='systemctl --user stop wayland-air-raid-map.timer wayland-air-raid-map.service wayland-air-raid-map-failed.service'
-check 'TERM after the start, first install: the start, then the stop of the three units' \
+# The failure unit in a later call: a run that fails while it stops queues it.
+stop_all='systemctl --user stop wayland-air-raid-map.timer wayland-air-raid-map.service
+systemctl --user stop wayland-air-raid-map-failed.service'
+check 'TERM after the start, first install: the start, then the stop of the timer and the service, then of the failure unit' \
     "systemctl --user start wayland-air-raid-map.timer
-$stop_all" "$(grep -A1 -xF 'systemctl --user start wayland-air-raid-map.timer' "$c/log")"
+$stop_all" "$(grep -A2 -xF 'systemctl --user start wayland-air-raid-map.timer' "$c/log")"
 check_true 'TERM after the start, first install: the stop comes before the units are deleted' test -e "$c/stop.saw-units"
 check_true 'TERM after the start, first install: the stop comes before the program is deleted' test -e "$c/stop.saw-program"
 check 'TERM after the start, first install: no unit is left' '' "$(find "$units" -name 'wayland-air-raid-map*' 2>&1)"
 check_true 'TERM after the start, first install: no program is left' test ! -e "$app"
 check_true 'TERM after the start, first install: nothing is active' test ! -e "$c/timer.active"
 check 'TERM after the start, first install: no start after the stop' '' \
-    "$(sed -n "\|^$stop_all\$|,\$p" "$c/log" | grep -xF 'systemctl --user start wayland-air-raid-map.timer')"
+    "$(sed -n '\|^systemctl --user stop wayland-air-raid-map.timer wayland-air-raid-map.service$|,$p' "$c/log" |
+        grep -xF 'systemctl --user start wayland-air-raid-map.timer')"
 
 # The same in an update: the stop comes before the restore, and the old timer runs again.
 new_case term-after-start-update
@@ -470,10 +481,10 @@ check 'TERM after the start, update: status' 143 "$code"
 check_true 'TERM after the start, update: the stop comes before the restore' test -e "$c/stop.saw-units"
 check_true 'TERM after the start, update: the old program is back' test -e "$app/marker"
 check 'TERM after the start, update: the old units are back' '' "$(diff -r "$c/units-before" "$units" 2>&1)"
-check 'TERM after the start, update: the stop, then the old timer starts again at the end' \
+check 'TERM after the start, update: the stops, then the old timer starts again at the end' \
     "$stop_all
 systemctl --user start wayland-air-raid-map.timer" \
-    "$(grep -E '^systemctl --user (stop wayland-air-raid-map.timer wayland|start wayland-air-raid-map.timer)' "$c/log" | tail -n 2)"
+    "$(grep -E '^systemctl --user (stop wayland-air-raid-map.timer wayland|stop wayland-air-raid-map-failed|start wayland-air-raid-map.timer)' "$c/log" | tail -n 3)"
 check 'TERM after the start, update: the last systemctl call starts the timer' \
     'systemctl --user start wayland-air-raid-map.timer' "$(grep '^systemctl' "$c/log" | tail -n 1)"
 check_true 'TERM after the start, update: the timer is active' test -e "$c/timer.active"
@@ -527,6 +538,9 @@ for placeholder in @NEW_VALUE@ @V2@ @FOO@GJS@; do
     check_true "unknown placeholder $placeholder: status not 0" test "$code" -ne 0
     check_true "unknown placeholder $placeholder: message" grep -qF 'wayland-air-raid-map.service is not replaced' "$c/err"
     check "unknown placeholder $placeholder: no unit is installed" '' "$(find "$units" -name 'wayland-air-raid-map*' 2>&1)"
+    # The swap is done, the units are not written: a stop of units that are not there
+    # is quiet.
+    check "unknown placeholder $placeholder: no stop warning" '' "$(grep -E 'cannot stop|Failed to stop' "$c/err")"
 done
 
 # & and | are plain characters for the renderer.
