@@ -152,6 +152,12 @@ test('cli detect fails when the compositor socket is not live', async () => {
     assertDeepEqual(r, {status: 1, stdout: '',
         stderr: 'wayland-air-raid-map: the Sway socket is not live; run ./install.sh from a terminal in the running session'});
 });
+// No socket path (Hyprland without XDG_RUNTIME_DIR): the message names the variable.
+test('cli detect names the missing variable when there is no socket path', async () => {
+    const r = await runCli(['detect'], opts({HYPRLAND_INSTANCE_SIGNATURE: 'sig'}, [], {procNames: new Set(['awww-daemon'])}));
+    assertDeepEqual(r, {status: 1, stdout: '',
+        stderr: 'wayland-air-raid-map: cannot find the Hyprland socket: XDG_RUNTIME_DIR is not set'});
+});
 test('cli detect checks the socket path of the compositor', async () => {
     const seen = [];
     const r = await runCli(['detect'], opts({HYPRLAND_INSTANCE_SIGNATURE: 'sig', XDG_RUNTIME_DIR: '/run/user/1'}, [],

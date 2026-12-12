@@ -39,6 +39,13 @@ const NAME = 'wayland-air-raid-map';
 const NO_COMPOSITOR = 'No supported compositor: HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK and NIRI_SOCKET are not set.';
 
 const TITLE = {hyprland: 'Hyprland', sway: 'Sway', niri: 'niri'};
+// The variables of the socket path of each compositor, in the order to check (as
+// SOCKET_VARIABLES in updater/run.js).
+const SOCKET_VARIABLES = {
+    hyprland: ['XDG_RUNTIME_DIR', 'HYPRLAND_INSTANCE_SIGNATURE'],
+    sway: ['SWAYSOCK'],
+    niri: ['NIRI_SOCKET'],
+};
 
 const oneLine = text => String(text).replace(/\s*\n\s*/g, ' ').trim();
 const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
@@ -133,9 +140,15 @@ export async function runCli(argv, {env, runner, procNames, readFile, live = soc
             // A shell of an earlier session (tmux, ssh) can keep the variable of a
             // compositor that is gone. The install would import that dead socket into the
             // manager, and the first run would stop the timer.
+            const title = TITLE[compositor.name] ?? compositor.name;
             const socket = compositor.socketPath(env);
-            if (socket === null || !live(socket))
-                throw new Error(`the ${TITLE[compositor.name] ?? compositor.name} socket is not live; run ./install.sh from a terminal in the running session`);
+            if (socket === null) {
+                const variables = SOCKET_VARIABLES[compositor.name] ?? [];
+                const missing = variables.find(variable => !env[variable]) ?? variables[0] ?? 'the socket variable';
+                throw new Error(`cannot find the ${title} socket: ${missing} is not set`);
+            }
+            if (!live(socket))
+                throw new Error(`the ${title} socket is not live; run ./install.sh from a terminal in the running session`);
             const backend = detectBackend(compositor.name, procNames);
             // swaybg or hyprpaper next to awww: a warning, and the install goes on.
             const warnings = coverWarnings(compositor.name, backend, procNames);
