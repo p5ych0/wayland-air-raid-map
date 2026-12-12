@@ -476,7 +476,11 @@ Install (`./install.sh`):
    logout. Uninstall takes the same lock. Without `flock`, uninstall goes on
    without the lock and warns; install stops.
 3. Find the compositor and the wallpaper program. If either is not
-   supported, stop with a message.
+   supported, stop with a message. If the socket of the compositor is not
+   live (for example in a tmux or ssh shell of an earlier session), stop with
+   "the <compositor> socket is not live; run ./install.sh from a terminal in
+   the running session": the import of step 8 would give the manager a dead
+   socket.
 4. Save the current wallpaper:
    - awww: the output and file of each monitor, from `awww query`, and the
      color of each monitor that shows a color. A new `awww-daemon` shows a

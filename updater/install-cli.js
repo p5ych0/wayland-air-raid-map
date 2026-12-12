@@ -28,7 +28,7 @@
 import GLib from 'gi://GLib';
 import System from 'system';
 import {BACKEND_DISABLED, coveringPrograms, coverWarnings, detectBackend} from '../backends/index.js';
-import {detectCompositor, readMonitors} from '../compositors/index.js';
+import {detectCompositor, readMonitors, socketLive} from '../compositors/index.js';
 import {PIXEL_CAP} from '../core/layout.js';
 import {realRunner} from './command.js';
 import {ownTest} from './own-picture.js';
@@ -37,6 +37,8 @@ import {startLine, startTarget} from './startline.js';
 
 const NAME = 'wayland-air-raid-map';
 const NO_COMPOSITOR = 'No supported compositor: HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK and NIRI_SOCKET are not set.';
+
+const TITLE = {hyprland: 'Hyprland', sway: 'Sway', niri: 'niri'};
 
 const oneLine = text => String(text).replace(/\s*\n\s*/g, ' ').trim();
 const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
@@ -121,12 +123,19 @@ async function clearOwn(backend, runner, folders) {
 
 // argv: the arguments after the script name. Returns {status, stdout, stderr}.
 // readFile(path) returns the text, or null if the file does not exist.
-export async function runCli(argv, {env, runner, procNames, readFile}) {
+// live(path) is socketLive; tests give another one.
+export async function runCli(argv, {env, runner, procNames, readFile, live = socketLive}) {
     try {
         const [command, ...args] = argv;
         switch (command) {
         case 'detect': {
             const compositor = requireCompositor(env);
+            // A shell of an earlier session (tmux, ssh) can keep the variable of a
+            // compositor that is gone. The install would import that dead socket into the
+            // manager, and the first run would stop the timer.
+            const socket = compositor.socketPath(env);
+            if (socket === null || !live(socket))
+                throw new Error(`the ${TITLE[compositor.name] ?? compositor.name} socket is not live; run ./install.sh from a terminal in the running session`);
             const backend = detectBackend(compositor.name, procNames);
             // swaybg or hyprpaper next to awww: a warning, and the install goes on.
             const warnings = coverWarnings(compositor.name, backend, procNames);

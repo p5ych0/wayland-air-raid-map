@@ -124,7 +124,9 @@ test('version forms', () => {
 
 // install-cli through runCli
 const out = r => JSON.parse(r.stdout);
-const opts = (env, table, extra = {}) => ({env, runner: fakeRunner(table), procNames: new Set(), readFile: () => null, ...extra});
+// live: the socket check of detect (socketLive); the test sockets do not exist.
+const opts = (env, table, extra = {}) => ({env, runner: fakeRunner(table), procNames: new Set(), readFile: () => null,
+    live: () => true, ...extra});
 
 test('cli detect', async () => {
     const r = await runCli(['detect'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon'])}));
@@ -142,6 +144,20 @@ test('cli disabled-pairs gives BACKEND_DISABLED for failed.sh', async () => {
     const r = await runCli(['disabled-pairs'], opts({}, []));
     assertEqual(r.status, 0);
     assertEqual(r.stdout, 'hyprland/hyprpaper\n');
+});
+// A shell of an earlier session (tmux, ssh) keeps the variable of a compositor that is
+// gone. The install would import the dead socket into the manager; detect fails instead.
+test('cli detect fails when the compositor socket is not live', async () => {
+    const r = await runCli(['detect'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon']), live: () => false}));
+    assertDeepEqual(r, {status: 1, stdout: '',
+        stderr: 'wayland-air-raid-map: the Sway socket is not live; run ./install.sh from a terminal in the running session'});
+});
+test('cli detect checks the socket path of the compositor', async () => {
+    const seen = [];
+    const r = await runCli(['detect'], opts({HYPRLAND_INSTANCE_SIGNATURE: 'sig', XDG_RUNTIME_DIR: '/run/user/1'}, [],
+        {procNames: new Set(['awww-daemon']), live: path => { seen.push(path); return true; }}));
+    assertEqual(r.status, 0, r.stderr);
+    assertEqual(seen.at(-1), '/run/user/1/hypr/sig/.socket.sock');
 });
 test('cli detect without compositor fails on stderr', async () => {
     const r = await runCli(['detect'], opts({}, []));
