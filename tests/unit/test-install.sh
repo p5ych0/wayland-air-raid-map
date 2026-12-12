@@ -199,34 +199,50 @@ new_case no-gjs-arch
 run_with "$sys"
 check 'no gjs prints the arch command: status' 1 "$code"
 check 'no gjs prints the arch command' "gjs is not installed. Install it with:
-    sudo pacman -S --needed gjs libsoup3 pango cairo
+    sudo pacman -S --needed gjs libsoup3 pango gobject-introspection-runtime
 Then run ./install.sh again." "$err"
 check_true 'no gjs changes nothing' test ! -e "$c/home/.local"
 
 new_case no-gjs-arch-like
 printf 'ID=endeavouros\nID_LIKE="arch"\n' > "$c/os-release"
 run_with "$sys"
-check 'no gjs on an Arch derivative prints the arch command' "    sudo pacman -S --needed gjs libsoup3 pango cairo" "$(sed -n 2p "$c/err")"
+check 'no gjs on an Arch derivative prints the arch command' "    sudo pacman -S --needed gjs libsoup3 pango gobject-introspection-runtime" "$(sed -n 2p "$c/err")"
 
 new_case no-gjs-fedora
 printf 'NAME="Fedora Linux"\nID=fedora\n' > "$c/os-release"
 run_with "$sys"
 check 'no gjs prints the fedora command' "gjs is not installed. Install it with:
-    sudo dnf install gjs libsoup3 pango
+    sudo dnf install gjs libsoup3 pango gobject-introspection
 Then run ./install.sh again." "$err"
 
 new_case no-gjs-ubuntu
 printf 'ID=ubuntu\nID_LIKE=debian\n' > "$c/os-release"
 run_with "$sys"
-check 'no gjs prints the debian command' "    sudo apt install gjs gir1.2-soup-3.0 gir1.2-pango-1.0" "$(sed -n 2p "$c/err")"
+check 'no gjs prints the debian command' "    sudo apt install gjs gir1.2-soup-3.0 gir1.2-pango-1.0 gir1.2-freedesktop" "$(sed -n 2p "$c/err")"
 
 new_case no-gjs-unknown
 printf 'ID=gentoo\n' > "$c/os-release"
 run_with "$sys"
 check 'no gjs on unknown family lists names: status' 1 "$code"
 check 'no gjs on unknown family lists names' "gjs is not installed. Install these items:
-    gjs, libsoup 3, Pango, cairo
+    gjs, libsoup 3, Pango, the cairo typelib (cairo-1.0.typelib)
 Then run ./install.sh again." "$err"
+
+# The packages of the gjs hint are gjs and the packages of updater/deps.js (the README
+# table has the same packages): one list for each family.
+printf '%s\n' "import {CHECKS} from 'file://$root/updater/deps.js';" \
+    "for (let i = 0; i < 3; i++) print(['gjs', ...new Set(CHECKS.map(check => check.packages[i]))].join(' '));" \
+    > "$tmp/deps-list.js"
+mapfile -t deps_lists < <("$real_gjs" -m "$tmp/deps-list.js")
+i=0
+for id in arch fedora debian; do
+    new_case "no-gjs-deps-$id"
+    printf 'ID=%s\n' "$id" > "$c/os-release"
+    run_with "$sys"
+    check "no gjs on $id: the packages of updater/deps.js" "${deps_lists[i]:-none}" \
+        "$(sed -n 2p "$c/err" | sed 's/^ *sudo \(pacman -S --needed\|dnf install\|apt install\) //')"
+    i=$((i + 1))
+done
 
 # --- options ---
 new_case options

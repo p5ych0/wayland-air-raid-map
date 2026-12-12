@@ -124,15 +124,19 @@ os_family() {
     done
 }
 
-# Step 1: stop with the install command for gjs if it is missing.
+# Step 1: stop with the install command for gjs if it is missing. The packages are gjs
+# and the packages of updater/deps.js for the family (the README table has the same).
+# cairo-1.0.typelib, which the cairo module of gjs loads, is in
+# gobject-introspection-runtime (Arch), gobject-introspection (Fedora) and
+# gir1.2-freedesktop (Debian, Ubuntu); not in the cairo packages.
 require_gjs() {
     local path
     if ! path=$(command -v gjs); then
         case $(os_family) in
-            arch) printf 'gjs is not installed. Install it with:\n    sudo pacman -S --needed gjs libsoup3 pango cairo\n' >&2 ;;
-            fedora) printf 'gjs is not installed. Install it with:\n    sudo dnf install gjs libsoup3 pango\n' >&2 ;;
-            debian) printf 'gjs is not installed. Install it with:\n    sudo apt install gjs gir1.2-soup-3.0 gir1.2-pango-1.0\n' >&2 ;;
-            *) printf 'gjs is not installed. Install these items:\n    gjs, libsoup 3, Pango, cairo\n' >&2 ;;
+            arch) printf 'gjs is not installed. Install it with:\n    sudo pacman -S --needed gjs libsoup3 pango gobject-introspection-runtime\n' >&2 ;;
+            fedora) printf 'gjs is not installed. Install it with:\n    sudo dnf install gjs libsoup3 pango gobject-introspection\n' >&2 ;;
+            debian) printf 'gjs is not installed. Install it with:\n    sudo apt install gjs gir1.2-soup-3.0 gir1.2-pango-1.0 gir1.2-freedesktop\n' >&2 ;;
+            *) printf 'gjs is not installed. Install these items:\n    gjs, libsoup 3, Pango, the cairo typelib (cairo-1.0.typelib)\n' >&2 ;;
         esac
         printf 'Then run ./install.sh again.\n' >&2
         exit 1

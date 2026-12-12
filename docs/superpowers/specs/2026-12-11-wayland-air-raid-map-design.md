@@ -506,7 +506,7 @@ the full install command and stops. Example:
 
 ```
 gjs is not installed. Install it with:
-    sudo pacman -S --needed gjs libsoup3 pango cairo
+    sudo pacman -S --needed gjs libsoup3 pango gobject-introspection-runtime
 Then run ./install.sh again.
 ```
 
