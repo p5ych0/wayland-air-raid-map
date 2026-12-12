@@ -72,7 +72,9 @@ cat > "$fakes/systemctl" <<'EOF'
 #!/bin/bash
 echo "systemctl $*" >> "$FAKE/log"
 case " $* " in
+    *" is-active --quiet wayland-air-raid-map.timer "*) [ -e "$FAKE/timer.active" ] ;;
     *" is-active "*) exit 3 ;;
+    *" daemon-reload "*) [ ! -e "$FAKE/reload.fail" ] ;;
     *" show-environment "*) [ ! -e "$FAKE/no-systemd" ] ;;
     *) exit 0 ;;
 esac
@@ -289,6 +291,35 @@ check 'second install keeps the first saved wallpaper' '{"backend":"awww","outpu
     "$(cat "$state/saved-wallpaper.json")"
 check_true 'second install replaces the program' test ! -e "$app/marker"
 check_true 'second install stops the old service' grep -qx 'systemctl --user stop wayland-air-raid-map.service' "$c/log"
+
+new_case failed-update
+run_install
+for unit in "$units"/wayland-air-raid-map*; do echo '# old unit' >> "$unit"; done
+cp -R "$units" "$c/units-before"
+: > "$app/marker"
+: > "$c/reload.fail"
+: > "$c/timer.active"
+: > "$c/log"
+run_install
+check_true 'a failed update: status not 0' test "$code" -ne 0
+check_true 'a failed update keeps the old program' test -e "$app/marker"
+check 'a failed update keeps the old units' '' "$(diff -r "$c/units-before" "$units" 2>&1)"
+check_true 'a failed update leaves no new or old program' test ! -e "$app.new" -a ! -e "$app.old"
+check 'a failed update leaves no unit copies' '' "$(find "$state" "$units" -name '*old*' -o -name '*.new' 2>&1)"
+check_true 'a failed update starts the timer again' grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
+
+new_case failed-first-install
+: > "$c/reload.fail"
+run_install
+check_true 'a failed first install: status not 0' test "$code" -ne 0
+check 'a failed first install leaves no unit' '' "$(find "$units" -name 'wayland-air-raid-map*' 2>&1)"
+check_true 'a failed first install leaves no program' test ! -e "$app"
+
+new_case at-in-path
+extra_env=(XDG_DATA_HOME="$c/d@AB@")
+run_install
+check 'a path with @AB@ is not a placeholder: status' 0 "$code"
+check_true 'a path with @AB@: the unit has it' grep -qF "$c/d@AB@/wayland-air-raid-map/failed.sh" "$units/wayland-air-raid-map-failed.service"
 
 # --- the start line ---
 new_case add-start-line

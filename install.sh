@@ -25,7 +25,7 @@ START_RECORD=$STATEDIR/start-line
 MARKER="# added by $APP"
 TIMER=$APP.timer
 UNITS=("$APP.service" "$APP.timer" "$APP-failed.service")
-# The unit templates in systemd/.
+# The unit templates in systemd/, in the order of UNITS.
 UNIT_SOURCES=("$APP.service.in" "$APP.timer" "$APP-failed.service.in")
 # The link that systemctl enable makes for the timer.
 WANTS_LINK=$UNITDIR/graphical-session.target.wants/$APP.timer
@@ -300,36 +300,77 @@ start_line() {
 
 # The new program is built in NEW, next to APPDIR, and then renamed to APPDIR: the
 # old program stays complete until the new one is complete. OLD holds the old
-# program for the short time of the swap.
+# program, and OLD_UNITS a copy of the old units, until the new units are in place
+# and enabled. If a step fails before that, the EXIT trap puts both back.
 NEW=$APPDIR.new
 OLD=$APPDIR.old
+OLD_UNITS=$STATEDIR/units-old
 # timer_stopped: the install stopped the timer, and the timer does not run again.
 # program_broken: the program in APPDIR or the units are not complete.
+# swapped_out: APPDIR is renamed to OLD. swapped_in: NEW is renamed to APPDIR.
+# units_changed: the units in UNITDIR are new; OLD_UNITS has the old ones.
 # installed: the install is complete.
 timer_stopped=0
 program_broken=0
+swapped_out=0
+swapped_in=0
+units_changed=0
 installed=0
 
-# The EXIT trap of the install. If the install fails after it stopped the timer, the
-# last map would stay on the screen with its old time. So start the timer again: if
-# the program is broken, its runs fail and the failure unit shows the banner. Show
-# the banner now, if a failure script is still there. If the swap stopped between its
-# two renames, APPDIR is absent and OLD holds the old program: move it back first.
+# Puts the old units back, after a failed step 7. A unit that did not exist before
+# is removed. Fails if a unit cannot be put back.
+restore_old_units() {
+    local name status=0
+    for name in "${UNITS[@]}"; do
+        if [ -e "$OLD_UNITS/$name" ]; then
+            mv -f -- "$OLD_UNITS/$name" "$UNITDIR/$name" || { warn "cannot put back $UNITDIR/$name"; status=1; }
+        else
+            rm -f -- "$UNITDIR/$name"
+        fi
+    done
+    if [ ! -e "$UNITDIR/$TIMER" ]; then
+        rm -f -- "$WANTS_LINK"
+    fi
+    [ "$status" -ne 0 ] || rm -rf -- "$OLD_UNITS"
+    systemctl --user daemon-reload || warn "systemctl --user daemon-reload failed"
+    return "$status"
+}
+
+# The EXIT trap of the install. If a step fails after the swap, put the old program
+# and the old units back. If the install stopped the timer, start it again: the last
+# map would stay on the screen with its old time. If the program is still broken, its
+# runs fail and the failure unit shows the banner; show the banner now, if a failure
+# script is there. If the swap stopped between its two renames, APPDIR is absent and
+# OLD holds the old program: move it back.
 # The traps for SIGHUP and SIGTERM make bash wait for a running child and exit with a
 # non-zero status. So the trap uses installed, and not the status, to know that the
 # install failed. set +e: the recovery must not stop at a warning that cannot be written.
 recover_failed_install() {
-    local status=$?
+    local status=$? name
     set +e
     trap - EXIT
     if [ "$installed" -eq 0 ]; then
-        rm -rf "$NEW"
-        if { [ -e "$OLD" ] || [ -L "$OLD" ]; } && [ ! -e "$APPDIR" ] && [ ! -L "$APPDIR" ]; then
-            if mv -T "$OLD" "$APPDIR"; then
+        rm -rf -- "$NEW"
+        for name in "${UNITS[@]}"; do
+            rm -f -- "$UNITDIR/$name.new"
+        done
+        if [ "$swapped_out" -eq 1 ]; then
+            # APPDIR, if it is there, is the new program.
+            rm -rf -- "$APPDIR"
+            if mv -T -- "$OLD" "$APPDIR"; then
                 program_broken=0
             else
                 warn "cannot move $OLD back to $APPDIR"
             fi
+        elif [ "$swapped_in" -eq 1 ]; then
+            # A first install: no old program to put back.
+            rm -rf -- "$APPDIR"
+            program_broken=0
+        elif { [ -e "$OLD" ] || [ -L "$OLD" ]; } && [ ! -e "$APPDIR" ] && [ ! -L "$APPDIR" ]; then
+            mv -T -- "$OLD" "$APPDIR" || warn "cannot move $OLD back to $APPDIR"
+        fi
+        if [ "$units_changed" -eq 1 ]; then
+            restore_old_units || program_broken=1
         fi
     fi
     if [ "$installed" -eq 0 ] && [ "$timer_stopped" -eq 1 ]; then
@@ -370,7 +411,7 @@ install_program() {
     if [ ! -e "$APPDIR" ] && [ ! -L "$APPDIR" ] && { [ -e "$OLD" ] || [ -L "$OLD" ]; }; then
         mv -T "$OLD" "$APPDIR"
     fi
-    rm -rf "$NEW" "$OLD"
+    rm -rf "$NEW" "$OLD" "$OLD_UNITS"
     mkdir -p "$(dirname "$APPDIR")" "$NEW"
     for item in "${PROGRAM[@]}"; do
         cp -R "$SOURCE/$item" "$NEW/"
@@ -378,32 +419,44 @@ install_program() {
     cp "$SOURCE/start.sh.in" "$NEW/start"
     chmod 755 "$NEW/start"
     "$GJS" -m "$NEW/updater/banner.js" "$NEW/banner.png"
-    if [ -e "$APPDIR" ] || [ -L "$APPDIR" ]; then
-        mv -T "$APPDIR" "$OLD"
-    fi
     # From here the program in APPDIR is not complete until the units are written.
     program_broken=1
+    if [ -e "$APPDIR" ] || [ -L "$APPDIR" ]; then
+        mv -T "$APPDIR" "$OLD"
+        swapped_out=1
+    fi
     mv -T "$NEW" "$APPDIR"
-    rm -rf "$OLD"
+    swapped_in=1
 }
 
-# Step 7: render the units. In a unit file, %% is one %.
+# Step 7: render the units, put them in place, and enable the timer. All units are
+# rendered before the first one is replaced. In a unit file, %% is one %.
 install_units() {
-    local unit name
+    local i name
     mkdir -p "$UNITDIR"
-    for unit in "${UNIT_SOURCES[@]/#/$SOURCE/systemd/}"; do
-        name=$(basename "${unit%.in}")
+    for i in "${!UNIT_SOURCES[@]}"; do
+        name=${UNITS[i]}
         sed -e "s|@GJS@|$GJS|g" -e "s|@APPDIR@|$APPDIR|g" \
-            -e "s|@XDG_CACHE_HOME@|${CACHE_HOME//%/%%}|g" "$unit" > "$UNITDIR/$name.tmp"
-        if grep -q '@[A-Z_]*@' "$UNITDIR/$name.tmp"; then
-            rm -f "$UNITDIR/$name.tmp"
+            -e "s|@XDG_CACHE_HOME@|${CACHE_HOME//%/%%}|g" "$SOURCE/systemd/${UNIT_SOURCES[i]}" > "$UNITDIR/$name.new"
+        if grep -qE '@(GJS|APPDIR|XDG_CACHE_HOME)@' "$UNITDIR/$name.new"; then
             die "a value in $UNITDIR/$name is not replaced"
         fi
-        mv "$UNITDIR/$name.tmp" "$UNITDIR/$name"
     done
-    program_broken=0
+    mkdir -p "$OLD_UNITS"
+    for name in "${UNITS[@]}"; do
+        if [ -e "$UNITDIR/$name" ]; then
+            cp -p -- "$UNITDIR/$name" "$OLD_UNITS/$name"
+        fi
+    done
+    units_changed=1
+    for name in "${UNITS[@]}"; do
+        mv -f -- "$UNITDIR/$name.new" "$UNITDIR/$name"
+    done
     systemctl --user daemon-reload
     systemctl --user enable "$TIMER"
+    # The new program and units are complete: the old ones can go.
+    rm -rf -- "$OLD" "$OLD_UNITS"
+    swapped_out=0 swapped_in=0 units_changed=0 program_broken=0
 }
 
 # The session variables that the start command (start.sh.in) gives to the systemd user
@@ -576,7 +629,7 @@ uninstall_app() {
         unit_cache=${unit_cache//%%/%}
     fi
     for unit in "${UNITS[@]}"; do
-        rm -f "$UNITDIR/$unit"
+        rm -f "$UNITDIR/$unit" "$UNITDIR/$unit.new"
     done
     # disable --now removes this link; it can stay if systemctl failed.
     rm -f "$WANTS_LINK"
