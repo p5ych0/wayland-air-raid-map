@@ -101,4 +101,57 @@ The output files are in `tests/leak/out/` (git-ignored): `leak-1080.txt`, `leak-
 
 ## Checks 4 and 5: the soak
 
-PENDING. The 24-hour soak starts after the commit of the tools.
+`tests/leak/soak.sh 86400` starts one test machine for each role, one after the other, and watches them.
+Each machine runs the test session of `tests/wayland` (`run.sh <compositor> <backend> soak`) and then the sampler `tests/leak/soak-sampler.sh` as a system service.
+
+| Role | Machine | Time | What runs |
+|---|---|---|---|
+| `sway-updater` | Podman container, headless Sway | 24 h | The real `install.sh`; the real timer runs the updater every 30 s against NEPTUN. Label mode `updated` (the awww default). |
+| `sway-control` | Podman container, headless Sway | 24 h | No updater. `awww img` alone sets a picture as many times as `sway-updater` changed its picture. |
+| `hyprland-updater` | QEMU/KVM VM, Hyprland on virtio-gpu | 24 h | As `sway-updater`. |
+| `hyprland-control` | QEMU/KVM VM, Hyprland on virtio-gpu | 24 h | As `sway-control`, against `hyprland-updater`. |
+| `hyprpaper-control` | QEMU/KVM VM, Hyprland with hyprpaper | 2 h | `hyprctl hyprpaper wallpaper` alone, every 30 s, a new file name each time. Information only (hyprpaper issue #383). |
+
+Details:
+
+- **NEPTUN.** The updater roles remove the fixture override `AIR_RAID_MAP_API_BASE` before the install. This is normal product use: one poll every 30 s from each updater role.
+- **The control pictures.** Two 1920×1080 pictures of `tests/render-fixtures.js`, in turn. The arguments are those of the backend: `awww img -o OUT --resize crop --transition-type none FILE`, with one stable file name that a rename replaces, as the updater does.
+- **The same number of picture changes.** After each run, the sampler records the inode of each picture file of the updater. A new inode is a new picture. `soak.sh` counts these changes every 30 s and writes the number to the file `target` of the control machine. The control sets a picture while it has fewer sets than that number. The files of a VM come to the host every 5 minutes, so the Hyprland control is up to 5 minutes behind. `summarize.js` compares the two counts at the end (a REVIEW line above 10 %).
+  A 7-minute test run showed why a fixed period is wrong: the updater changed its picture 10 times in 13 runs (the NEPTUN data changed too), and a control with one set each minute made 7 sets.
+- **Samples.** Every 60 s: PSS, anonymous PSS, shmem PSS and RSS of the wallpaper program (`/proc/<pid>/smaps_rollup`), and its CPU time (`/proc/<pid>/stat`). In an updater role, a sample waits up to 5 s while a run is active, because a run maps the same libraries.
+- **Check 4 data.** Every run of the service and of the failure unit: result, status, run time, `MemoryPeak`, `MemorySwapPeak`, `CPUUsageNSec`; and the journal of the two units.
+- **Load.** `soak.sh` records the load of the host every 60 s (`host-load.tsv`); each sample has the load of its machine.
+- **VMs.** 3,072 MiB and 2 CPUs each.
+- **The machines run at the same time.** The host has 16 threads and 62 GB, so the two containers and the three VMs run together. The roles start about 30 s apart.
+
+The pass rules of check 5 (`summarize.js --soak`):
+
+- The wallpaper program runs with one PID in both roles for the whole soak.
+- **PSS, the plateau rule of the GNOME record `2026-10-25-shell-memory.md`:** after the warm-up (1 hour), the largest PSS in the second half minus the largest PSS in the first half, minus the same rise of the control, is at most 1 unit (8,100 KB: one 1920×1080 RGBA picture buffer). The spec says "no growth beyond the control". A tolerance is necessary, because the PSS moves in steps of one picture buffer: the awww-daemon of the Sway control mapped 3 buffers in its first sample and 2 buffers 7 minutes later (24,814 KB, then 16,707 KB). GNOME used 2 units for `gnome-shell`; 1 unit is stricter.
+- A linear leak of more than about 700 KB/h (8,100 KB in the 11.5 hours between the two halves) fails the plateau rule. An added PSS trend in the second half above 1 unit per day (337.5 KB/h) is a REVIEW line.
+- **CPU:** the wallpaper program of the updater role uses less than 1 % of one core on average. The added CPU against the control is printed.
+- **Mode A gate:** if awww fails check 5, the awww backend changes to `labelMode: 'unchanged'` (mode B), with a unit test, and this record gets the reason.
+
+The commands:
+
+```
+# Start (detached; it survives the end of the terminal session; no host suspend):
+systemd-run --user --unit=wayland-air-raid-map-soak --collect \
+    systemd-inhibit --what=sleep:idle --who=wayland-air-raid-map-soak \
+    --why='wayland-air-raid-map soak' "$PWD/tests/leak/soak.sh" 86400
+# State:
+systemctl --user status wayland-air-raid-map-soak
+tail -n 5 tests/leak/out/soak-latest/soak.log
+# Results, at any time (PENDING lines while the soak runs):
+tests/leak/soak-report.sh
+```
+
+**Start:** 2026-12-12 03:22:33 UTC. All five roles started by 03:24:00 UTC.
+**End:** the samplers of the 24-hour roles end at about 2026-12-13 03:23:34 UTC; `soak.sh` then stops the machines and writes the file `done` (expected before 03:30 UTC). The hyprpaper control ends at about 2026-12-12 05:24 UTC.
+**Host at the start:** Dell Precision 7560, Intel i7-11850H (8 cores, 16 threads), 62 GB, Fedora 44; 1-minute load about 2 to 3 before the start, 28 GB available, swap full (7 of 7 GB). The host stays in normal desktop use; `host-load.tsv` records the load.
+
+The harness was tested before the start: unit tests (`tests/unit/test-soak.js`, `tests/unit/test-summarize.js`), and two short live runs of all roles (7 and 5 minutes). The second live run used the control mode that follows the updater: 6 picture changes and 6 sets on Sway; 6 changes and 5 sets on Hyprland (the copy delay of the VM).
+
+### Results
+
+PENDING. At the end, run `tests/leak/soak-report.sh` and put the verdicts here. If awww fails check 5, change the awww backend to mode B (see above).
