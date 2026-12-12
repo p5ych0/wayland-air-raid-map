@@ -20,8 +20,8 @@
 //   A pair is <p>-updater and <p>-control. A control without an updater (for example
 //   hyprpaper-control) is information only: its numbers are printed, not judged, and its
 //   data problems are WARNING lines. An updater-only role (the 1-hour run of another pair)
-//   has no control: it gets the data checks, check 4 and the picture-change rule of
-//   check 5 (at least 10 changes per hour); the numbers of its wallpaper
+//   has no control: it gets the data checks, check 4, the picture-change rule of check 5
+//   (at least 10 changes per hour) and the CPU data rule; the numbers of its wallpaper
 //   program are printed, with a REVIEW line for 1 % of one core or more, or a PSS rise
 //   above 1 unit.
 //   The soak is over when the file "done" exists, or with --final. Before that, the
@@ -42,7 +42,9 @@
 //   for the whole soak; the PSS plateau rule: the largest PSS in the second half after
 //   the warm-up minus the largest in the first half, minus the same rise of the
 //   control (0 if the control falls), is at most 1 unit (8,100 KB, one 1920x1080 RGBA picture buffer); the
-//   wallpaper program of the updater role uses less than 1 % of one core on average.
+//   CPU time of the wallpaper program is known in both roles (samples with an empty cpu_s
+//   do not count) and does not fall; the wallpaper program of the updater role uses less
+//   than 1 % of one core on average.
 //   An INFO line gives the median PSS of each half for both roles: the final judgment
 //   compares these rows too, because one peak can hide a rise from the rule.
 //   The trends of PSS, anonymous PSS, shmem PSS and RSS are printed; an added PSS trend
@@ -355,7 +357,10 @@ function daemonSummary(role, cut, warmup) {
     const trend = (rows, key) => (rows.length >= 2 ? slope(rows.map(s => hours(s.elapsed_s)), rows.map(s => s[key])) : NaN);
     const first = alive[0], last = alive[alive.length - 1];
     const seconds = last.elapsed_s - first.elapsed_s;
-    const cpu = last.cpu_s - first.cpu_s;
+    // A sample with no CPU time (an empty cpu_s) does not count for the CPU share.
+    const timed = alive.filter(s => Number.isFinite(s.cpu_s));
+    const cpuSeconds = timed.length >= 2 ? timed[timed.length - 1].elapsed_s - timed[0].elapsed_s : NaN;
+    const cpu = timed.length >= 2 ? timed[timed.length - 1].cpu_s - timed[0].cpu_s : NaN;
     const result = {
         name: role.name, samples: samples.length, alive: alive.length, restarts: pids.size - 1, seconds,
         rise: firstHalf && secondHalf ? secondHalf.pss_kb - firstHalf.pss_kb : NaN, firstHalf, secondHalf,
@@ -363,7 +368,7 @@ function daemonSummary(role, cut, warmup) {
         lateSlope: trend(use.filter(s => s.elapsed_s >= mid), 'pss_kb'),
         firstMedian: median(use.filter(s => s.elapsed_s < mid).map(s => s.pss_kb)),
         secondMedian: median(use.filter(s => s.elapsed_s >= mid).map(s => s.pss_kb)),
-        cpu, cpuShare: cpu / seconds * 100,
+        cpu, cpuSeconds, cpuShare: cpu / cpuSeconds * 100,
         load: median(samples.map(s => s.load1).filter(Number.isFinite)),
     };
     print(`${role.name} (${role.daemon}): ${samples.length} samples over ${hms(seconds)} up to ${hms(cut)}; ` +
@@ -377,8 +382,17 @@ function daemonSummary(role, cut, warmup) {
         `in the second half ${at(secondHalf)}; rise ${fixed(result.rise, 0)} KB`);
     print(`  trends KB/h: PSS ${fixed(result.pss)}, anonymous ${fixed(result.anon)}, shmem ${fixed(result.shmem)}, ` +
         `RSS ${fixed(result.rss)}; PSS in the second half ${fixed(result.lateSlope)}`);
-    print(`  CPU: ${fixed(cpu, 2)} s in ${seconds} s (${fixed(result.cpuShare, 3)} % of one core)`);
+    print(`  CPU: ${fixed(cpu, 2)} s in ${fixed(cpuSeconds, 0)} s (${fixed(result.cpuShare, 3)} % of one core); ` +
+        `samples without CPU time: ${alive.length - timed.length}`);
     return result;
+}
+
+// The CPU time of the wallpaper program is known (2 samples or more with cpu_s) and does
+// not fall (a fall is a new process, or bad data). With fewer than 2 such samples, cpu is
+// NaN, and NaN >= 0 is false.
+function cpuDataVerdict(role, r) {
+    verdict(r.cpu >= 0,
+        `${role.name}: the CPU time of ${role.daemon} is known and does not fall (${fixed(r.cpu, 2)} s)`);
 }
 
 // Check 5 for one pair.
@@ -435,6 +449,8 @@ function pairChecks(updater, control, final) {
             `more than 1 unit per day`);
     print(`  CPU: ${updater.name} ${fixed(u.cpuShare, 3)} %, ${control.name} ${fixed(c.cpuShare, 3)} %, ` +
         `added ${fixed(u.cpuShare - c.cpuShare, 3)} % of one core`);
+    cpuDataVerdict(updater, u);
+    cpuDataVerdict(control, c);
     verdict(u.cpuShare < 1, `${updater.name}: ${updater.daemon} uses less than 1 % of one core on average ` +
         `(${fixed(u.cpuShare, 3)} %)`);
     if (!final) pendingLine(`${updater.name}: check 5 uses ${hms(cut)} so far`);
@@ -455,6 +471,7 @@ function aloneRole(role) {
         print(`  fewer than 2 samples with ${role.daemon}`);
         return;
     }
+    cpuDataVerdict(role, r);
     print(`INFO: ${role.name}: ${role.daemon} PSS rise ${fixed(r.rise, 0)} KB (${fixed(r.rise / UNIT_KB, 2)} units), ` +
         `trend ${fixed(r.pss)} KB/h, CPU ${fixed(r.cpuShare, 3)} % of one core, PID changes ${r.restarts}`);
     if (!(r.cpuShare < 1))

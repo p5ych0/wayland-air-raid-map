@@ -85,8 +85,9 @@ const START = 1797000000;
 // hyprpaper-control (information only) with these options. alone: a role niri-updater
 // (updater-only: no control) with these options. noControl: no role sway-control.
 // Options of each role: pss: KB added to the PSS, a function of the time in s; cpu: the
-// CPU share of one core of the wallpaper program; pid: the PID, a function of the time in
-// s; skipSample: true for the times in s that have no sample.
+// CPU share of one core of the wallpaper program; cpuAt: the cpu_s text of the sample at
+// the time in s (default: from cpu); pid: the PID, a function of the time in s;
+// skipSample: true for the times in s that have no sample.
 // Options of the updater role: bad: the indexes of runs that fail; journal: the text of
 // journal.txt (null: no file); changeEvery: a new picture every n runs (default 2);
 // peak: the MemoryPeak in bytes of run n; cpuNs: the CPUUsageNSec of run n; skipRun: true
@@ -110,12 +111,12 @@ function soakFiles({updater = {}, control = {}, info = null, alone = null, noCon
     for (const [name, , , role, period, options] of roles) {
         const {pss = () => 0, cpu = 0.002, pid = () => 4242, bad = [], journal = JOURNAL, changeEvery = 2,
             peak = () => 40 * 1048576, cpuNs = () => 150000000, skipRun = () => false, skipSample = () => false,
-            setEvery = period, badSet = () => false} = options;
+            setEvery = period, badSet = () => false, cpuAt = t => (cpu * t).toFixed(2)} = options;
         const samples = [], runs = [], sets = [];
         for (let t = 0; t <= covered; t += 60) {
             if (skipSample(t)) continue;
             samples.push([START + t, t, pid(t), 60000 + pss(t), 40000 + pss(t), 15000, 90000 + pss(t),
-                (cpu * t).toFixed(2), 1.2, 3000000, 0]);
+                cpuAt(t), 1.2, 3000000, 0]);
         }
         if (role.startsWith('updater')) {
             for (let n = 0, t = 15; t <= covered - 15; t += 30, n++) {
@@ -402,6 +403,43 @@ test('fewer than 90 % runs that succeed fail check 4 of an updater role', () => 
     const edge = soak({updater: {bad: ALL_RUNS.filter(i => i % 10 === 0)}});
     assertEqual(verdictOf(edge, SUCCESS), 'PASS');
     assertEqual(verdictOf(soak(), SUCCESS), 'PASS');
+});
+
+const CPU_DATA = 'sway-updater: the CPU time of awww-daemon is known and does not fall';
+const CPU_DATA_CONTROL = 'sway-control: the CPU time of awww-daemon is known and does not fall';
+const CPU_DATA_ALONE = 'niri-updater: the CPU time of awww-daemon is known and does not fall';
+
+test('a sample with an empty cpu_s does not count for the CPU share', () => {
+    // The last sample (4 h) has no CPU time: the share uses the samples before it. The
+    // CPU time starts at 5 s: an empty cpu_s read as 0 would be a fall.
+    const result = soak({updater: {cpuAt: t => (t === 4 * 3600 ? '' : (5 + 0.002 * t).toFixed(2))}});
+    assertEqual(verdictOf(result, CPU), 'PASS');
+    assertEqual(verdictOf(result, CPU_DATA), 'PASS');
+    assertEqual(verdictOf(result, CPU_DATA_CONTROL), 'PASS');
+    assertEqual(result.status, 0, `exit status; output:\n${result.output}`);
+});
+
+test('the CPU share uses the time between the samples that have a CPU time', () => {
+    // 1.2 % of one core, with a CPU time only in the first 2 of 4 hours: over 4 hours it
+    // would look like 0.6 %.
+    const result = soak({updater: {cpuAt: t => (t > 2 * 3600 ? '' : (0.012 * t).toFixed(2))}});
+    assertEqual(verdictOf(result, CPU), 'FAIL');
+    assertEqual(verdictOf(result, CPU_DATA), 'PASS');
+});
+
+test('no CPU time, or a CPU time that falls, fails check 5', () => {
+    const empty = soak({updater: {cpuAt: () => ''}});
+    assertEqual(verdictOf(empty, CPU_DATA), 'FAIL');
+    assertEqual(empty.status, 1, 'exit status');
+    const falling = soak({control: {cpuAt: t => (100 - 0.002 * t).toFixed(2)}});
+    assertEqual(verdictOf(falling, CPU_DATA_CONTROL), 'FAIL');
+    assertEqual(falling.status, 1, 'exit status');
+    const fallingUpdater = soak({updater: {cpuAt: t => (100 - 0.002 * t).toFixed(2)}});
+    assertEqual(verdictOf(fallingUpdater, CPU_DATA), 'FAIL');
+    assertEqual(fallingUpdater.status, 1, 'exit status');
+    const alone = soak({alone: {cpuAt: () => ''}});
+    assertEqual(verdictOf(alone, CPU_DATA_ALONE), 'FAIL');
+    assertEqual(alone.status, 1, 'exit status');
 });
 
 test('an added PSS trend of more than 1 unit per day in the second half is a REVIEW line', () => {
