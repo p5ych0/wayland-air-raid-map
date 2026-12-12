@@ -13,6 +13,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fail=0
 n=0
+bad_n=0
 
 ok() { n=$((n + 1)); echo "ok $n - $1"; }
 nok() { n=$((n + 1)); echo "not ok $n - $1"; [ -z "${2:-}" ] || echo "# $2"; fail=1; }
@@ -214,6 +215,17 @@ Use awww instead:
     pkill -x swaybg
     hyprctl dispatch exec awww-daemon
 4. Run ./install.sh again.' "$err"
+
+for bad in 'not json' '{"compositor":"sway"}'; do
+    new_case "swaybg-bad-result-$((++bad_n))"
+    rm "$c/detect.json"
+    echo 'wayland-air-raid-map: swaybg is not supported: it cannot change the picture without a restart. Use awww instead. Run ./install.sh for the steps.' > "$c/detect.err"
+    echo "$bad" > "$c/startline-for.json"
+    run_install
+    check "swaybg, bad startline-for result ($bad): status" 1 "$code"
+    check "swaybg, bad startline-for result ($bad): one clear line" \
+        'wayland-air-raid-map: cannot read the result of install-cli.js startline-for awww-daemon' "$(tail -n 1 "$c/err")"
+done
 
 new_case other-detect-error
 rm "$c/detect.json"

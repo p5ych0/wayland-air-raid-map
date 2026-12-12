@@ -154,20 +154,19 @@ json_fields() {
         print(values.join("\n"));' "$@"
 }
 
-# json_get <json> <key>: the value of one key.
-json_get() {
-    json_fields "$1" "$2"
-}
-
 # Step 4, swaybg runs: print the steps to change to awww (spec 5.6) and stop. The
 # config line starts awww-daemon at the next logins only, so a step starts it now.
 swaybg_steps() {
-    local json compositor file line present
+    local json fields compositor file line present
+    local -a values
     json=$(cli startline-for awww-daemon) || die "cannot find the config file for the awww-daemon line"
-    compositor=$(json_get "$json" compositor)
-    file=$(json_get "$json" file)
-    line=$(json_get "$json" line)
-    present=$(json_get "$json" present)
+    fields=$(json_fields "$json" compositor file line present 2> /dev/null) ||
+        die "cannot read the result of install-cli.js startline-for awww-daemon"
+    mapfile -t values <<< "$fields"
+    compositor=${values[0]:-} file=${values[1]:-} line=${values[2]:-} present=${values[3]:-}
+    if [ -z "$compositor" ] || [ -z "$file" ] || [ -z "$line" ]; then
+        die "cannot read the result of install-cli.js startline-for awww-daemon"
+    fi
     {
         echo 'swaybg is not supported: it cannot change the picture without a restart.'
         echo 'Use awww instead:'
@@ -602,7 +601,9 @@ install_app() {
     check_unit_value "$APPDIR"
     check_quoted_value "$CACHE_HOME"
     errors=$(mktemp)
-    trap 'rm -f "$errors"' EXIT
+    # The value now: the EXIT trap runs after the local variable is gone.
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(printf '%q' "$errors")" EXIT
     if ! cli detect > /dev/null 2> "$errors"; then
         message=$(cat "$errors")
         case ${message#"$APP: "} in
