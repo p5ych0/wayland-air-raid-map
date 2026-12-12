@@ -325,6 +325,20 @@ check_true 'a failed update leaves no new or old program' test ! -e "$app.new" -
 check 'a failed update leaves no unit copies' '' "$(find "$state" "$units" -name '*old*' -o -name '*.new' 2>&1)"
 check_true 'a failed update starts the timer again' grep -qx 'systemctl --user start wayland-air-raid-map.timer' "$c/log"
 
+# The old program cannot be deleted after the new one is complete: keep the new one.
+if [ "$(id -u)" -ne 0 ]; then
+    new_case old-not-deleted
+    run_install
+    : > "$app/marker"
+    chmod 555 "$app/core"
+    run_install
+    chmod -R u+w "$c/home/.local/share"
+    check 'old program not deleted: status' 0 "$code"
+    check_true 'old program not deleted: the new program stays' test ! -e "$app/marker" -a -f "$app/start"
+    check_true 'old program not deleted: warning' grep -q "warning: cannot delete $app.old" "$c/err"
+    check_true 'old program not deleted: the units stay' test -f "$units/wayland-air-raid-map.service"
+fi
+
 new_case failed-first-install
 : > "$c/reload.fail"
 run_install

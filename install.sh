@@ -460,7 +460,9 @@ recover_failed_install() {
         done
         if [ "$swapped_out" -eq 1 ]; then
             # APPDIR, if it is there, is the new program.
-            rm -rf -- "$APPDIR"
+            if [ -e "$APPDIR" ] || [ -L "$APPDIR" ]; then
+                rm -rf -- "$APPDIR"
+            fi
             if mv -T -- "$OLD" "$APPDIR"; then
                 program_broken=0
             else
@@ -468,7 +470,9 @@ recover_failed_install() {
             fi
         elif [ "$swapped_in" -eq 1 ]; then
             # A first install: no old program to put back.
-            rm -rf -- "$APPDIR"
+            if [ -e "$APPDIR" ] || [ -L "$APPDIR" ]; then
+                rm -rf -- "$APPDIR"
+            fi
             program_broken=0
         elif { [ -e "$OLD" ] || [ -L "$OLD" ]; } && [ ! -e "$APPDIR" ] && [ ! -L "$APPDIR" ]; then
             mv -T -- "$OLD" "$APPDIR" || warn "cannot move $OLD back to $APPDIR"
@@ -529,8 +533,10 @@ install_program() {
         mv -T "$APPDIR" "$OLD"
         swapped_out=1
     fi
-    mv -T "$NEW" "$APPDIR"
+    # Set before the rename: a signal right after it must still make the EXIT trap
+    # remove the new program.
     swapped_in=1
+    mv -T "$NEW" "$APPDIR"
 }
 
 # Step 7: render the units, put them in place, and enable the timer. All units are
@@ -558,9 +564,11 @@ install_units() {
     done
     systemctl --user daemon-reload
     systemctl --user enable "$TIMER"
-    # The new program and units are complete: the old ones can go.
-    rm -rf -- "$OLD" "$OLD_UNITS"
+    # The new program and units are complete. Clear the flags first: a signal or a
+    # failure in the rm below must not make the EXIT trap remove the new install.
     swapped_out=0 swapped_in=0 units_changed=0 program_broken=0
+    rm -rf -- "$OLD" 2> /dev/null || warn "cannot delete $OLD: delete it by hand"
+    rm -rf -- "$OLD_UNITS" 2> /dev/null || warn "cannot delete $OLD_UNITS: delete it by hand"
 }
 
 # The session variables that the start command (start.sh.in) gives to the systemd user
