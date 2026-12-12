@@ -349,15 +349,17 @@ The GNOME spec, section 5.7, applies, with these changes:
   when the compositor socket is gone (section 5.4, step 0).
 
 **Failure banner:** the `OnFailure=` unit runs a POSIX shell script. It does
-not start GJS. The service has `After=wayland-air-raid-map-failed.service`
-(no `Wants=` or `Requires=`): a next run waits for a running banner job, so the
-banner cannot replace the next map. It finds the backend again and shows the banner from the
-GNOME version (1200×360) in the center of each monitor, on the map background
-color `#0e1722`:
+not start GJS. The script finds the backend again and shows the banner from
+the GNOME version (1200×360) in the center of each monitor, on the map
+background color `#0e1722`:
 
 - awww: `--resize no --fill-color 0e1722`.
 - hyprpaper: `contain`. The builder checks the fill color. If hyprpaper fills
   with black, the install script draws a banner for each monitor size.
+
+The service has `After=wayland-air-raid-map-failed.service`, with no `Wants=`
+or `Requires=`. A next run waits for a queued or running banner job, so the
+banner cannot replace the next map.
 
 ### 5.8 Startup and the start line
 
