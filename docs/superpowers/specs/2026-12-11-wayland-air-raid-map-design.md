@@ -44,7 +44,7 @@ Usage on Arch (pkgstats, about 32,000 machines, 2026-10-26):
 |---|---|---|
 | swaybg | 15.5 % | no: the install script recommends awww (section 5.6) |
 | awww (the renamed swww) | 12.0 % | yes, also the old `swww` name |
-| hyprpaper | 9.8 % | yes |
+| hyprpaper | 9.8 % | no in this version: turned off, because it flickers at each update (section 5.6). Hyprland uses awww. |
 | waypaper | 4.6 % | when it drives awww |
 | mpvpaper | 2.2 % | no |
 | wpaperd | 0.75 % | no |
@@ -64,7 +64,9 @@ builder records the tested versions in the README.
 2. Each monitor gets its own picture, at the exact physical size of that
    monitor (section 5.5).
 3. The updater uses the wallpaper program that the user already runs:
-   awww on all three compositors, or hyprpaper on Hyprland (section 5.6).
+   awww on all three compositors (section 5.6). hyprpaper on Hyprland is
+   turned off in this version, because it flickers at each update. Hyprland
+   uses awww.
 4. **Startup without a config edit when possible (decision of the owner).**
    The install script checks the compositor and the session. When no edit is
    necessary, it adds nothing. When a start line is necessary, the script
@@ -84,7 +86,8 @@ builder records the tested versions in the README.
   labwc, Wayfire, COSMIC). The monitor and backend modules must make a later
   addition simple.
 - Wallpaper programs other than awww and hyprpaper. swaybg is not supported
-  (decision of the owner, section 5.6).
+  (decision of the owner, section 5.6). hyprpaper is turned off in this
+  version (section 5.6).
 - X11 window managers.
 - Systems without a systemd user session (for example Artix, Void).
 - The lock screen (hyprlock, swaylock).
@@ -268,16 +271,27 @@ the updater does not use hyprpaper and the message says so. The test matrix
 therefore has 4 pairs of compositor and backend: awww on Hyprland, Sway,
 and niri, and hyprpaper on Hyprland.
 
+**hyprpaper on Hyprland is turned off in this version.** The pair failed
+the flicker test (0 of 100 updates pass): hyprpaper 0.8.5 makes a new
+surface at each change, so Hyprland shows its background color, or a fade,
+between two pictures. No method of hyprpaper 0.8.5 changes the picture in
+place. See [`docs/decisions/2026-12-12-backend-update-method.md`](../../decisions/2026-12-12-backend-update-method.md). The pair is in `BACKEND_DISABLED` (`backends/index.js`).
+The detection refuses it with a message that names awww. Hyprland uses
+awww. hyprpaper runs only on Hyprland, so no compositor uses hyprpaper in
+this version. The backend code and its unit tests stay. The hyprpaper text
+in this spec applies when the pair is turned on again.
+
 **Detection order:** the first program that runs: `awww-daemon` (or
 `swww-daemon`), then `hyprpaper`. If none runs, the run fails with a message
 that names the supported programs. If swaybg, mpvpaper, or wpaperd runs, the
-message says that it is not supported.
+message says that it is not supported. While hyprpaper is turned off, the
+detection refuses hyprpaper, and the messages name only awww.
 
 **awww:** `awww img -o OUT --resize crop --transition-type none FILE`. The
 picture keeps one file name for each picture group. The writer uses an atomic
 rename, as in the GNOME version.
 
-**hyprpaper:** `hyprctl hyprpaper wallpaper 'OUT, FILE, cover'`. Each update
+**hyprpaper (when the pair is turned on again):** `hyprctl hyprpaper wallpaper 'OUT, FILE, cover'`. Each update
 writes a new file name. After hyprpaper shows the new file, the updater
 deletes the old file. The runtime folder keeps two files for each picture
 group or fewer.
@@ -320,6 +334,9 @@ records the result in
 - No black, empty, or background-color frame appears between pictures.
 - 100 updates in a row all pass.
 
+Result: the three awww pairs pass. hyprpaper on Hyprland fails, so it is
+turned off (see above and [`docs/decisions/2026-12-12-backend-update-method.md`](../../decisions/2026-12-12-backend-update-method.md)).
+
 **A pair that fails (decision of the designer).** If no method passes for one
 pair of compositor and backend, the release ships without that pair. The
 detection refuses the pair with a message, and the README states the limit.
@@ -331,7 +348,8 @@ picture changes each minute) stays the default. The gate of the GNOME spec
 (check 5) applies to each backend separately. A backend that fails the gate
 uses mode B. The backend interface therefore names the label mode.
 
-**Risk: hyprpaper memory.** Section 7.4, check 5, measures it.
+**Risk: hyprpaper memory.** Section 7.4, check 5, measures it when the
+pair is turned on again.
 
 ### 5.7 Scheduling
 
@@ -354,8 +372,12 @@ the GNOME version (1200×360) in the center of each monitor, on the map
 background color `#0e1722`:
 
 - awww: `--resize no --fill-color 0e1722`.
-- hyprpaper: `contain`. The builder checks the fill color. If hyprpaper fills
-  with black, the install script draws a banner for each monitor size.
+- hyprpaper (when the pair is turned on again): `contain`. The builder
+  checks the fill color. If hyprpaper fills with black, the install script
+  draws a banner for each monitor size. hyprpaper 0.8.5 fills with black, so
+  on Hyprland the install draws `banner-<W>x<H>.png` for each monitor size,
+  and `failed.sh` shows it with `cover` ([`docs/decisions/2026-12-12-backend-update-method.md`](../../decisions/2026-12-12-backend-update-method.md)). While the pair is turned off,
+  Hyprland uses awww, which has a fill color.
 
 The service has `After=wayland-air-raid-map-failed.service`, with no `Wants=`
 or `Requires=`. A next run waits for a queued or running banner job, so the
@@ -426,7 +448,7 @@ Install (`./install.sh`):
    supported, stop with a message.
 4. Save the current wallpaper:
    - awww: the output and file of each monitor, from `awww query`.
-   - hyprpaper: `hyprctl hyprpaper listactive`.
+   - hyprpaper (when the pair is turned on again): `hyprctl hyprpaper listactive`.
 5. Copy the program to `~/.local/share/wayland-air-raid-map/`. Draw the
    failure banner there. Before the swap, stop the timer, the service and then
    the failure unit.
@@ -521,7 +543,10 @@ becomes:
 
 The builder runs the 24-hour check with awww on Sway in the container, and
 with hyprpaper on Hyprland in the environment of section 7.3. The other pairs
-get a 1-hour run.
+get a 1-hour run. hyprpaper on Hyprland is turned off in this version
+([`docs/decisions/2026-12-12-backend-update-method.md`](../../decisions/2026-12-12-backend-update-method.md)), so the 24-hour check runs awww on Hyprland in its place. A short
+hyprpaper control run is information only
+(`docs/decisions/2026-12-12-resources.md`).
 
 ## 8. Development process
 
@@ -537,7 +562,8 @@ project. The GNOME README gets a link to this project.
 - The module interface for compositors and backends.
 - The state file format and the runtime file names.
 - The method to know that hyprpaper shows the new picture before the old
-  file is deleted (for example `hyprctl hyprpaper listactive`).
+  file is deleted (for example `hyprctl hyprpaper listactive`). This applies
+  when hyprpaper on Hyprland is turned on again (section 5.6).
 - The hyprpaper fill color for the failure banner (section 5.7).
 - The package names for each family (section 5.9).
 - The Hyprland version check for the start line (section 4.2).
