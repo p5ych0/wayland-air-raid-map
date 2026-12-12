@@ -117,18 +117,30 @@ vm_boot() {
     return 1
 }
 
+# vm_stop: powers the VM off (60 s), then sends SIGTERM to QEMU (10 s), then SIGKILL.
+# Returns 1 if QEMU still runs after that. QEMU runs with -daemonize, so it is not a
+# child of this shell: vm_stop polls the pid of the pid file.
 vm_stop() {
-    local i pid
+    local pid
     [ -n "$VM_PIDFILE" ] && [ -f "$VM_PIDFILE" ] || return 0
     pid=$(cat "$VM_PIDFILE")
-    vm_ssh sudo systemctl poweroff > /dev/null 2>&1 || true
-    for ((i = 0; i < 60; i++)); do
-        kill -0 "$pid" 2> /dev/null || { rm -f "$VM_PIDFILE"; return 0; }
-        sleep 1
-    done
-    kill "$pid" 2> /dev/null
-    sleep 1
+    [ -n "$VM_PORT" ] && vm_ssh sudo systemctl poweroff > /dev/null 2>&1
+    vm_gone "$pid" 60 || { kill -TERM "$pid" 2> /dev/null; vm_gone "$pid" 10; } ||
+        { kill -KILL "$pid" 2> /dev/null; vm_gone "$pid" 10; } || {
+        vm_log "QEMU (pid $pid) still runs after SIGKILL"
+        return 1
+    }
     rm -f "$VM_PIDFILE"
+}
+
+# vm_gone <pid> <seconds>: waits until the process is gone. Returns 1 at the deadline.
+vm_gone() {
+    local i
+    for ((i = 0; i < $2 * 5; i++)); do
+        kill -0 "$1" 2> /dev/null || return 0
+        sleep 0.2
+    done
+    return 1
 }
 
 # The disk with the packages. Made again when vm-provision.sh, the user data or the
@@ -169,11 +181,14 @@ vm_run() {
     shift 2
     mkdir -p "$VM_CACHE"
     [ -c /dev/kvm ] && [ -w /dev/kvm ] || { vm_log "/dev/kvm is not writable: add the user to the group kvm"; return 1; }
+    # vm_run runs in a pipeline (a subshell): the trap ends only this subshell. It is set
+    # before the provisioning, so it also stops the QEMU of the provisioning (vm_stop
+    # uses the pid file of the last vm_boot).
+    trap 'vm_cleanup' EXIT
+    trap 'exit 130' INT TERM
     vm_base && vm_seed && vm_provisioned || return 1
     disk=$VM_CACHE/run-$$.qcow2
     (cd "$VM_CACHE" && qemu-img create -q -f qcow2 -b provisioned.qcow2 -F qcow2 "run-$$.qcow2") || return 1
-    # vm_run runs in a pipeline (a subshell): the trap ends only this subshell.
-    trap 'vm_cleanup' EXIT
     vm_boot "$disk" "$out/vm" || return 1
     echo "# vm: ssh port $VM_PORT, $(vm_ssh uname -r), memory $VM_MEMORY MiB, $VM_CPUS CPUs"
     tar -C "$repo" --exclude=./.git --exclude=./tests/wayland/out --exclude=./tests/wayland/.cache \

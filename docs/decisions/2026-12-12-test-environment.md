@@ -88,6 +88,10 @@ The session script of each compositor (`session-<compositor>.sh`) gives the scen
   On niri the bar zone is the rows at the top of the screenshot that do not show the picture.
   On Sway the zone comes from the workspace rectangle. On Hyprland it comes from `reserved` in `hyprctl -j monitors`.
 - **The Hyprland VM needs a host with OpenGL** for virgl. A CI runner without a GPU can test Hyprland with awww and `hyprctl` state, but not hyprpaper pixels.
+- **The VM packages are not pinned.** The base image has a fixed version and a checked SHA-256, but `vm-provision.sh` runs `pacman -Sy` and `pacman -Su` against the current Arch mirrors.
+  So a new cache (an empty `tests/wayland/.cache/vm/`, or a change to the provisioning inputs) gets the newest packages, not the versions of 2026-12-12.
+  `vm-provision.log` lists the installed versions (`pacman -Q`), and each run prints the versions of the compositor, the wallpaper program, gjs and systemd.
+  Compare them with this decision when a result changes.
 - **niri output size.** The size of the niri output is the size of the parent output. The parent Sway draws no border and no gaps.
 
 ## Consequences

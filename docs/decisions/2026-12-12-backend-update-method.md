@@ -50,7 +50,12 @@ The flicker scenario found the gap between the two surfaces:
   Example (update 2): yellow (198,146,53), then (108,82,35), (153,68,61) and (173,68,70), then red (207,70,85).
   Most updates have 7 or 8 such samples.
 - With `animations { enabled = false }` (a diagnosis run, 20 updates), every update fails.
-  Each update shows 1 to 3 samples of (17,17,17), the background color of Hyprland, between the two pictures.
+  The 20 updates have 25 wrong samples between the two pictures (1 to 3 in each update, at 50 ms intervals):
+  - 22 samples are (17,17,17), the background color of Hyprland. The old surface is gone, and the new surface is not yet drawn.
+  - 3 samples are (0,0,0), in updates 11, 14 and 18. Each comes after a (17,17,17) sample.
+    This is the black background rectangle of hyprpaper (`0xFF000000` in `UI.cpp`): the new surface shows it before the image is in place.
+- The gap was measured only in the test VM, where virgl draws with the GL of the host.
+  The length of the gap on a real GPU is not measured. A faster GPU can make the gap shorter, but the new surface still comes after the old one is gone.
 
 The update method cannot change the animation config of the user, and the gap stays without animations.
 So the pair fails after the harness was ruled out:
@@ -59,7 +64,8 @@ So the pair fails after the harness was ruled out:
 - The other checks of the hyprpaper run pass (132 of 133).
 
 Decision: `hyprland/hyprpaper` is in `BACKEND_DISABLED` (`backends/index.js`).
-The detection refuses the pair with the message "hyprpaper on Hyprland is not supported in this version. See the README."
+The detection refuses the pair with the message "hyprpaper on Hyprland is not supported in this version: it shows the background between two pictures. Use awww (start awww-daemon; it wins when both run). See the README."
+While the pair is off, the other detection messages name only awww. They come from `BACKEND_DISABLED`, so they name hyprpaper again when the pair is turned on.
 hyprpaper runs only on Hyprland, so this turns off the whole hyprpaper backend.
 The code of the backend stays, with its unit tests, for a later hyprpaper that changes the picture in place.
 The README must state the limit (plan Task 14).
@@ -75,7 +81,7 @@ The `banner` scenario saw this in the Hyprland VM: 12 of 15 edge points were not
 
 The fix (commit "fix: show the hyprpaper failure banner on the map background"):
 
-- At install, `install.sh` asks `install-cli.js banner-sizes` for the physical size of each monitor.
+- At install on Hyprland, `install.sh` asks `install-cli.js banner-sizes` for the physical size of each monitor. On Sway and niri, the install draws only the small banner (commit "fix: draw the full-size failure banners only on Hyprland").
   The size is after rotation, so a portrait monitor gets a portrait banner.
 - `updater/banner.js` draws `banner-<W>x<H>.png` for each size: the banner in the middle, and #0e1722 around it.
 - `failed.sh` shows `banner-<W>x<H>.png` with `cover` when the file exists.
