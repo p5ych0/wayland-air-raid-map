@@ -141,6 +141,7 @@ function soakWith(behaviors, {env = {}, signalAfter = null} = {}) {
             hostLoad: lines(read(`${soakDir}/host-load.tsv`)),
             // Read now: the folder goes in the finally block.
             files: Object.fromEntries(['hyprland-updater/samples.tsv', 'hyprland-updater/sampler.log', 'sway-control/args',
+                'niri-updater/args',
                 'sway-control/target', 'hyprland-control/target']
                 .map(name => [name, read(`${soakDir}/${name}`)])),
             disks: [], qemu: [],
@@ -194,6 +195,34 @@ test('the hyprpaper control runs at most the soak time, every 30 s', () => {
     const r = soakWith({'hyprpaper-control': 'ok'}, {env: {SOAK_HYPRPAPER_SECONDS: '7200'}});
     assertTrue(/^role hyprpaper-control hyprland hyprpaper control 5 30$/m.test(r.info), `info.txt:\n${r.info}`);
     assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+});
+
+test('the niri role is an updater-only role of 1 hour at most, with the updater sampler', () => {
+    const r = soakWith({'niri-updater': 'ok'}, {env: {SOAK_SHORT_SECONDS: '3600'}});
+    assertTrue(/^role niri-updater niri awww updater-only 5 60$/m.test(r.info), `info.txt:\n${r.info}`);
+    assertEqual((r.files['niri-updater/args'] ?? '').trim(), 'updater 5 60', 'the role of the machine');
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+});
+
+test('soak.sh deletes its copy when another soak runs', () => {
+    const dir = GLib.dir_make_tmp('air-raid-soak-lock-XXXXXX');
+    try {
+        write(`${dir}/out/soak.lock`, `${new Gio.Credentials().get_unix_pid()}\n`);
+        const launcher = new Gio.SubprocessLauncher({
+            flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE,
+        });
+        launcher.setenv('TMPDIR', dir, true);
+        launcher.setenv('SOAK_OUT_DIR', `${dir}/out`, true);
+        launcher.unsetenv('SOAK_SELF_COPY');
+        const process = launcher.spawnv(['timeout', '20', 'bash', SOAK, '5', 'sway-updater']);
+        const [, output] = process.communicate_utf8(null, null);
+        assertEqual(process.get_exit_status(), 1, `exit status; output:\n${output}`);
+        assertTrue(output.includes('another soak runs'), output);
+        const left = listDir(dir).filter(name => name.startsWith('wayland-air-raid-map-soak.'));
+        assertEqual(left.length, 0, `copies left in TMPDIR: ${left}`);
+    } finally {
+        removeTree(dir);
+    }
 });
 
 test('the watcher reports a sampler that stopped', () => {
@@ -259,10 +288,10 @@ const SAMPLER_FAKES = {
     hyprctl: 'printf "%s\\n" "$*" >> "$FAKE_LOG"; ls "$CONTROL_DIR" >> "$FAKE_LOG"',
 };
 
-function samplerWith(role, backend, {target = null} = {}) {
+function samplerWith(role, backend, {target = null, fakes = {}} = {}) {
     const dir = GLib.dir_make_tmp('air-raid-sampler-XXXXXX');
     try {
-        for (const [name, body] of Object.entries(SAMPLER_FAKES)) write(`${dir}/bin/${name}`, `#!/bin/bash\n${body}\n`, 0o755);
+        for (const [name, body] of Object.entries({...SAMPLER_FAKES, ...fakes})) write(`${dir}/bin/${name}`, `#!/bin/bash\n${body}\n`, 0o755);
         write(`${dir}/proc/777/smaps_rollup`, 'Rss: 90000 kB\nPss: 60000 kB\nPss_Anon: 40000 kB\nPss_File: 5000 kB\nPss_Shmem: 15000 kB\n');
         write(`${dir}/proc/777/stat`, '777 (awww-daemon) S 1 1 1 0 -1 0 0 0 0 0 250 50 0 0 20 0 3 0 100 0 0\n');
         write(`${dir}/proc/loadavg`, '0.50 0.40 0.30 1/200 999\n');
@@ -315,6 +344,22 @@ test('the updater sampler records the wallpaper program and the runs with their 
     assertTrue(r.journal.some(line => line.includes('gjs[1]: a line')), `journal: ${r.journal}`);
     assertTrue(r.log.some(line => / sampler end$/.test(line)), `sampler.log: ${r.log}`);
     assertEqual(r.sets.length, 0, 'sets');
+});
+
+test('the sampler records the errors of journalctl in sampler.log', () => {
+    const r = samplerWith('updater', 'awww', {fakes: {journalctl: 'echo "Failed to open the journal: no access" >&2; exit 1'}});
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertTrue(r.log.some(line => /journalctl .*Failed to open the journal: no access/.test(line)), `sampler.log: ${r.log}`);
+});
+
+test('the sampler writes journal-user-end.txt before the line "sampler end"', () => {
+    // The end call has no --unit: it writes a mark to sampler.log.
+    const journalctl = `case "$*" in *--unit=*) echo "2026-12-12T00:00:00.000000+00:00 host gjs[1]: a line" ;;
+        *) echo "$(date -Is) journal end" >> "$SOAK_OUT/sampler.log"; echo "the user journal" ;; esac`;
+    const r = samplerWith('updater', 'awww', {fakes: {journalctl}});
+    const end = r.log.findIndex(line => / sampler end$/.test(line));
+    const journal = r.log.findIndex(line => / journal end$/.test(line));
+    assertTrue(end > 0 && journal >= 0 && journal < end, `sampler.log: ${r.log}`);
 });
 
 test('the awww control sets the two pictures in turn through one stable file', () => {

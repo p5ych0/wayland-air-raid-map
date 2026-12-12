@@ -12,6 +12,11 @@
 #   hyprpaper-control  hyprland hyprpaper  control  SOAK_HYPRPAPER_SECONDS (default 7200,
 #                      at most <seconds>)  30. Information only (hyprpaper issue #383):
 #                      hyprpaper is turned off, so no updater role uses it.
+#   niri-updater       niri     awww       updater-only  SOAK_SHORT_SECONDS (default 3600,
+#                      at most <seconds>). The 1-hour run of the other pairs (spec 7.4):
+#                      an updater role with no control. Run it alone, with its own output
+#                      folder (the lock is per folder):
+#                        SOAK_OUT_DIR=tests/leak/out/niri tests/leak/soak.sh 3600 niri-updater
 # updater: install.sh; the real timer runs the updater every 30 s against NEPTUN.
 # control: the same session without the updater; the sampler sets a picture with the
 # wallpaper program alone. A control with an updater role in its pair
@@ -72,26 +77,30 @@ HOST_LOAD=${SOAK_HOST_LOAD:-60}
 OUT_DIR=${SOAK_OUT_DIR:-$repo/tests/leak/out}
 KEY=$repo/tests/wayland/.cache/vm/key
 
-[ $# -ge 1 ] && [[ $1 =~ ^[1-9][0-9]*$ ]] || { echo "usage: $0 <seconds> [<role name> ...]" >&2; exit 2; }
+[ $# -ge 1 ] && [[ $1 =~ ^[1-9][0-9]*$ ]] || { echo "usage: $0 <seconds> [<role name> ...]" >&2; rm -f "$SOAK_SELF_COPY"; exit 2; }
 seconds=$1
 shift
 hyprpaper_seconds=${SOAK_HYPRPAPER_SECONDS:-7200}
 [ "$hyprpaper_seconds" -le "$seconds" ] || hyprpaper_seconds=$seconds
+short_seconds=${SOAK_SHORT_SECONDS:-3600}
+[ "$short_seconds" -le "$seconds" ] || short_seconds=$seconds
 ALL_ROLES=(
     "sway-updater sway awww updater $seconds 60"
     "sway-control sway awww control $seconds 60"
     "hyprland-updater hyprland awww updater $seconds 60"
     "hyprland-control hyprland awww control $seconds 60"
     "hyprpaper-control hyprland hyprpaper control $hyprpaper_seconds 30"
+    "niri-updater niri awww updater-only $short_seconds 60"
 )
 ROLES=()
 if [ $# -eq 0 ]; then
-    ROLES=("${ALL_ROLES[@]}")
+    # The 24-hour soak: the pairs with a control, and the hyprpaper information role.
+    for line in "${ALL_ROLES[@]}"; do [ "$(cut -d' ' -f4 <<< "$line")" = updater-only ] || ROLES+=("$line"); done
 else
     for name in "$@"; do
         found=
         for line in "${ALL_ROLES[@]}"; do [ "${line%% *}" != "$name" ] || found=$line; done
-        [ -n "$found" ] || { echo "$0: no role $name" >&2; exit 2; }
+        [ -n "$found" ] || { echo "$0: no role $name" >&2; rm -f "$SOAK_SELF_COPY"; exit 2; }
         ROLES+=("$found")
     done
 fi
@@ -104,11 +113,12 @@ mkdir -p "$OUT_DIR"
 lock=$OUT_DIR/soak.lock
 if [ -s "$lock" ] && kill -0 "$(cat "$lock")" 2> /dev/null; then
     log "FAIL: another soak runs (PID $(cat "$lock")); stop it first"
+    rm -f "$SOAK_SELF_COPY"
     exit 1
 fi
 run=soak-$(date -u +%Y%m%d-%H%M%S)-$$
 dir=$OUT_DIR/$run
-mkdir "$dir" || { log "FAIL: $dir exists"; exit 1; }
+mkdir "$dir" || { log "FAIL: $dir exists"; rm -f "$SOAK_SELF_COPY"; exit 1; }
 echo $$ > "$lock"
 ln -sfn "$run" "$OUT_DIR/soak-latest"
 mv "$SOAK_SELF_COPY" "$dir/soak.sh"
@@ -241,7 +251,7 @@ for line in "${ROLES[@]}"; do
     log "$role: starting ($compositor, $backend, $what, $role_seconds s)"
     mkdir -p "$dir/$role"
     WAYLAND_TEST_KEEP=1 WAYLAND_TEST_OUT=$dir/$role WAYLAND_TEST_MACHINE_FILE=$dir/$role.machine \
-        WAYLAND_TEST_SOAK_ROLE=$what WAYLAND_TEST_SOAK_SECONDS=$role_seconds WAYLAND_TEST_SOAK_PERIOD=$period \
+        WAYLAND_TEST_SOAK_ROLE=${what%-only} WAYLAND_TEST_SOAK_SECONDS=$role_seconds WAYLAND_TEST_SOAK_PERIOD=$period \
         WAYLAND_TEST_VM_MEMORY=${SOAK_VM_MEMORY:-3072} WAYLAND_TEST_VM_CPUS=${SOAK_VM_CPUS:-2} \
         "$RUN" "$compositor" "$backend" soak < /dev/null > "$dir/start-$role.log" 2>&1 &
     wait $! || code=$?

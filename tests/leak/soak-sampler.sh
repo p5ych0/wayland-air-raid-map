@@ -83,11 +83,16 @@ log() {
 
 # journal_append <file> <unit ...>: appends the new journal lines of the units.
 journal_append() {
-    local file=$1 cursor
+    local file=$1 cursor err
     cursor=$CURSOR_DIR/wayland-test-soak-$(basename "$1").cursor
     shift
-    as_user_bare journalctl --user --no-pager -q -o short-iso-precise --cursor-file="$cursor" \
-        "${@/#/--unit=}" >> "$OUT/$file" 2> /dev/null
+    # The errors of journalctl go to sampler.log: an empty journal.txt must have a cause.
+    if ! err=$(as_user_bare journalctl --user --no-pager -q -o short-iso-precise --cursor-file="$cursor" \
+        "${@/#/--unit=}" 2>&1 >> "$OUT/$file"); then
+        log "journalctl failed ($file): ${err:-no message}"
+    elif [ -n "$err" ]; then
+        log "journalctl ($file): $err"
+    fi
 }
 
 daemon_pid() {
@@ -232,8 +237,9 @@ while :; do
     [ "$now" -lt "$end" ] || break
     sleep "$TICK"
 done
-log "sampler end"
+# Before "sampler end": soak.sh stops the machine after that line.
 as_user_bare journalctl --user --no-pager -o short-iso-precise > "$OUT/journal-user-end.txt" 2>&1
+log "sampler end"
 if [ "${SOAK_POWEROFF:-1}" = 1 ]; then
     sleep "$GRACE"
     systemctl poweroff --no-block
