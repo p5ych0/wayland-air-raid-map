@@ -9,11 +9,17 @@
 #   sway-control       sway     awww       control  <seconds>  60
 #   hyprland-updater   hyprland awww       updater  <seconds>
 #   hyprland-control   hyprland awww       control  <seconds>  60
-#   hyprpaper-control  hyprland hyprpaper  control  SOAK_HYPRPAPER_SECONDS (default 7200,
-#                      at most <seconds>)  30. Information only (hyprpaper issue #383).
-#                      hyprpaper on Hyprland is supported since 2026-12-13, but no role
-#                      here runs the updater with hyprpaper. The hyprpaper 0.8.5 package of
-#                      the VM is used, or hyprpaper from git with WAYLAND_TEST_HYPRPAPER=git.
+#   hyprpaper-updater  hyprland hyprpaper  updater  <seconds>  60. Only by name, not in the
+#                      default roles: install.sh refuses hyprpaper 0.8.5 without
+#                      --allow-hyprpaper-fade. Use hyprpaper from git:
+#                        WAYLAND_TEST_HYPRPAPER=git SOAK_OUT_DIR="$PWD/tests/leak/out/hyprpaper" \
+#                            tests/leak/soak.sh 86400 hyprpaper-updater hyprpaper-control
+#                      The label mode is the hyprpaper default, unchanged.
+#   hyprpaper-control  hyprland hyprpaper  control. With hyprpaper-updater in the roles: the
+#                      control of that pair, <seconds>, 60. Else information only
+#                      (hyprpaper issue #383): SOAK_HYPRPAPER_SECONDS (default 7200, at most
+#                      <seconds>), 30. The hyprpaper 0.8.5 package of the VM is used, or
+#                      hyprpaper from git with WAYLAND_TEST_HYPRPAPER=git.
 #   niri-updater       niri     awww       updater-only  SOAK_SHORT_SECONDS (default 3600,
 #                      at most <seconds>). The 1-hour run of the other pairs (spec 7.4):
 #                      an updater role with no control. Run it alone, with its own output
@@ -32,10 +38,12 @@
 # (<p>-control and <p>-updater) sets a picture as many times as the updater changed its
 # picture: at each pass of the watch, this script writes that number to the file
 # "target" of the control machine (a container: the mount of its folder; a VM: ssh).
-# The other controls (hyprpaper-control) set a picture every <period> s. sway: a Podman container; hyprland: a
+# A control without its updater role (hyprpaper-control alone) sets a picture every <period> s. sway: a Podman container; hyprland: a
 # QEMU/KVM VM (tests/wayland/vm.sh).
 #
-# Usage: tests/leak/soak.sh <seconds> [<role name> ...]   (default: all roles)
+# Usage: tests/leak/soak.sh <seconds> [<role name> ...]
+#   The default roles: the sway and hyprland pairs, and hyprpaper-control alone (the soak of
+#   v0.1.0). Not hyprpaper-updater and not niri-updater.
 #   Start the 24-hour soak, detached from the terminal, with no host suspend:
 #     systemd-run --user --unit=wayland-air-raid-map-soak --collect \
 #         systemd-inhibit --what=sleep:idle --who=wayland-air-raid-map-soak \
@@ -95,6 +103,11 @@ seconds=$1
 shift
 hyprpaper_seconds=${SOAK_HYPRPAPER_SECONDS:-7200}
 [ "$hyprpaper_seconds" -le "$seconds" ] || hyprpaper_seconds=$seconds
+hyprpaper_period=30
+# With hyprpaper-updater, hyprpaper-control is the control of that pair, as the other controls.
+for name in "$@"; do
+    [ "$name" != hyprpaper-updater ] || hyprpaper_seconds=$seconds hyprpaper_period=60
+done
 short_seconds=${SOAK_SHORT_SECONDS:-3600}
 [ "$short_seconds" -le "$seconds" ] || short_seconds=$seconds
 ALL_ROLES=(
@@ -102,13 +115,17 @@ ALL_ROLES=(
     "sway-control sway awww control $seconds 60"
     "hyprland-updater hyprland awww updater $seconds 60"
     "hyprland-control hyprland awww control $seconds 60"
-    "hyprpaper-control hyprland hyprpaper control $hyprpaper_seconds 30"
+    "hyprpaper-updater hyprland hyprpaper updater $seconds 60"
+    "hyprpaper-control hyprland hyprpaper control $hyprpaper_seconds $hyprpaper_period"
     "niri-updater niri awww updater-only $short_seconds 60"
 )
 ROLES=()
 if [ $# -eq 0 ]; then
-    # The 24-hour soak: the pairs with a control, and the hyprpaper information role.
-    for line in "${ALL_ROLES[@]}"; do [ "$(cut -d' ' -f4 <<< "$line")" = updater-only ] || ROLES+=("$line"); done
+    # The 24-hour soak of v0.1.0: the pairs of awww, and the hyprpaper information role.
+    for line in "${ALL_ROLES[@]}"; do
+        read -r name _ _ what _ <<< "$line"
+        [ "$what" = updater-only ] || [ "$name" = hyprpaper-updater ] || ROLES+=("$line")
+    done
 else
     for name in "$@"; do
         found=

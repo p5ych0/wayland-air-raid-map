@@ -8,6 +8,9 @@
 #   (tests/leak/out/niri/soak-latest). If that folder does not exist: while the user timer
 #   wayland-air-raid-map-soak-niri.timer waits, the niri run is PENDING (2); else the
 #   niri run did not run (3), also while the 24-hour soak runs, because it cannot start now.
+#   The hyprpaper soak (hyprpaper-updater and hyprpaper-control, in its own output folder;
+#   see tests/leak/soak.sh) needs its folder:
+#     tests/leak/soak-report.sh tests/leak/out/hyprpaper/soak-latest
 # For each soak folder: the state of the soak (running or ended, the planned end of each
 # role, the last lines of soak.log), then the output of tests/leak/summarize.js --soak.
 # The files of a VM role come over ssh every 300 s (tests/leak/soak.sh), so while the

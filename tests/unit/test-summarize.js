@@ -84,6 +84,8 @@ const START = 1797000000;
 // samplesHours: the time that the samples cover (default: hours). info: a role
 // hyprpaper-control (information only) with these options. alone: a role niri-updater
 // (updater-only: no control) with these options. noControl: no role sway-control.
+// hyprpaper: the pair is hyprpaper-updater and hyprpaper-control (Hyprland, hyprpaper), not
+// the sway pair.
 // Options of each role: pss: KB added to the PSS, a function of the time in s; cpu: the
 // CPU share of one core of the wallpaper program; cpuAt: the cpu_s text of the sample at
 // the time in s (default: from cpu); pssAt: the pss_kb text of the sample at the time in s
@@ -99,12 +101,13 @@ const START = 1797000000;
 // Options of the control role: setEvery: the seconds between two sets (default 60);
 // badSet: true for the set numbers that fail.
 const JOURNAL = '2026-12-12T00:00:15.000000+00:00 host systemd[400]: Started wayland-air-raid-map.service.\n';
-function soakFiles({updater = {}, control = {}, info = null, alone = null, noControl = false, hours = 4,
-    samplesHours = hours, done = true} = {}) {
+function soakFiles({updater = {}, control = {}, info = null, alone = null, noControl = false, hyprpaper = false,
+    hours = 4, samplesHours = hours, done = true} = {}) {
     const seconds = hours * 3600, covered = samplesHours * 3600;
     const files = {};
-    const roles = [['sway-updater', 'sway', 'awww', 'updater', 60, updater]];
-    if (!noControl) roles.push(['sway-control', 'sway', 'awww', 'control', 60, control]);
+    const [pair, compositor, backend] = hyprpaper ? ['hyprpaper', 'hyprland', 'hyprpaper'] : ['sway', 'sway', 'awww'];
+    const roles = [[`${pair}-updater`, compositor, backend, 'updater', 60, updater]];
+    if (!noControl) roles.push([`${pair}-control`, compositor, backend, 'control', 60, control]);
     if (info) roles.push(['hyprpaper-control', 'hyprland', 'hyprpaper', 'control', 30, info]);
     if (alone) roles.push(['niri-updater', 'niri', 'awww', 'updater-only', 60, alone]);
     files['info.txt'] = [`start ${START} 2026-12-12T00:00:00+00:00, ${seconds} s, repo /repo, commit 0000000`,
@@ -723,6 +726,25 @@ test('a control without an updater role is information only', () => {
     assertTrue(result.lines.some(line => line.startsWith('INFO: hyprpaper-control: hyprpaper PSS rise')), result.output);
     assertTrue(!result.lines.some(line => /^(PASS|FAIL): hyprpaper-control: hyprpaper/.test(line)), result.output);
     assertEqual(result.status, 0, 'exit status');
+});
+
+test('hyprpaper-updater with hyprpaper-control is a pair: it gets checks 4 and 5', () => {
+    const result = soak({hyprpaper: true});
+    assertEqual(fails(result).length, 0, `FAIL lines in:\n${result.output}`);
+    for (const text of ['hyprpaper-updater: hyprpaper PSS: the rise', 'hyprpaper-updater: hyprpaper uses less than 1 % of one core',
+        'hyprpaper-updater: hyprpaper runs with one PID in this role and in the control',
+        'hyprpaper-updater: the CPU time of all runs is less than 1 % of the time',
+        'hyprpaper-updater: the updater changes its picture at least 10 times per hour'])
+        assertEqual(verdictOf(result, text), 'PASS', text);
+    assertTrue(!result.lines.some(line => line.startsWith('INFO: hyprpaper-control: hyprpaper PSS rise')),
+        `the control is not information only:\n${result.output}`);
+    assertEqual(result.status, 0, 'exit status');
+});
+
+test('a hyprpaper PSS climb in hyprpaper-updater fails check 5', () => {
+    const result = soak({hyprpaper: true, updater: {pss: t => Math.round(3 * UNIT * t / (4 * 3600))}});
+    assertEqual(verdictOf(result, 'hyprpaper-updater: hyprpaper PSS: the rise'), 'FAIL');
+    assertEqual(result.status, 1, 'exit status');
 });
 
 test('an aborted soak fails', () => {
