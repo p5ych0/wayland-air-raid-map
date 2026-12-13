@@ -1247,6 +1247,22 @@ for folder in run cache banner; do
     check_true "a picture of the program ($folder): warning" grep -q 'warning: .*no wallpaper is saved' "$c/err"
 done
 
+# hyprpaper shows the black picture of an earlier uninstall on every output (#14). The
+# picture goes away at logout, so it is not the wallpaper of the user: nothing is saved.
+# (An output with the black picture next to a wallpaper of the user: install-cli.js save
+# leaves out that output alone, see test-startline.js.)
+new_case ours-cleared
+echo '{"compositor":"hyprland","backend":"hyprpaper","covers":[],"fade":false}' > "$c/detect.json"
+printf '{"backend":"hyprpaper","outputs":{"eDP-1":"%s"}}\n' "$c/run/wayland-air-raid-map-cleared.png" > "$c/save.json"
+run_install
+check 'the black picture of hyprpaper: status' 0 "$code"
+check_true 'the black picture of hyprpaper is not saved' test ! -e "$state/saved-wallpaper.json"
+check_true 'the black picture of hyprpaper: warning' grep -q 'warning: .*no wallpaper is saved' "$c/err"
+mkdir -p "$state"; echo '{"backend":"hyprpaper","outputs":{}}' > "$state/saved-wallpaper.json"
+run_install --uninstall
+check_true 'the black picture of hyprpaper: the restore gets its path as a picture of the program' \
+    grep -qF " $c/run/wayland-air-raid-map-cleared.png" <(grep 'install-cli.js restore' "$c/log")
+
 # The data folder is a symbolic link, and the backend reports the resolved path
 # (hyprpaper does): the picture is still ours.
 new_case ours-symlink

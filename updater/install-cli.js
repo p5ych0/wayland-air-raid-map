@@ -129,7 +129,12 @@ async function startLineCommand({env, runner, readFile}, cmd = null, absent = []
 // awww clear, hyprpaper with a black picture in XDG_RUNTIME_DIR (backends/hyprpaper.js).
 async function clearOwn(backend, runner, folders, env) {
     if (folders.length === 0 || typeof backend.clearOwn !== 'function') return [];
-    return backend.clearOwn(runner, ownTest(folders), env.XDG_RUNTIME_DIR ? {runtimeDir: env.XDG_RUNTIME_DIR} : {});
+    return backend.clearOwn(runner, ownTest(folders), runtimeOptions(env));
+}
+
+// The folder of the black picture of hyprpaper (backends/hyprpaper.js save and clearOwn).
+function runtimeOptions(env) {
+    return env.XDG_RUNTIME_DIR ? {runtimeDir: env.XDG_RUNTIME_DIR} : {};
 }
 
 // argv: the arguments after the script name. Returns {status, stdout, stderr}.
@@ -186,7 +191,7 @@ export async function runCli(argv, {env, runner, procNames, readFile, live = soc
         case 'save': {
             const compositor = requireCompositor(env);
             const backend = detectBackend(compositor.name, procNames);
-            return ok({backend: backend.name, ...await backend.save(runner)});
+            return ok({backend: backend.name, ...await backend.save(runner, runtimeOptions(env))});
         }
         case 'restore': {
             if (!args[0]) throw new Error('restore needs the file of the saved wallpaper.');
@@ -204,7 +209,10 @@ export async function runCli(argv, {env, runner, procNames, readFile, live = soc
                 throw new Error(`The saved wallpaper is from ${saved?.backend}, but ${backend.name} runs. Start ${saved?.backend} and try again.`);
             const {restored, skipped} = await backend.restore(runner, saved);
             const cleared = await clearOwn(backend, runner, args.slice(1), env);
-            const missing = Object.entries(skipped ?? {});
+            // A missing picture of the program is not a missing wallpaper: an older install
+            // could save the black picture of hyprpaper, which goes away at logout (#14).
+            const isOwn = ownTest(args.slice(1));
+            const missing = Object.entries(skipped ?? {}).filter(([, path]) => !isOwn(path));
             if (missing.length > 0) {
                 const done = restored?.length ? `restored ${restored.join(', ')}; ` : '';
                 const map = cleared.length ? `; cleared the map from ${cleared.join(', ')}` : '';
