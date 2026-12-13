@@ -387,8 +387,9 @@ live map back.
 - Each run reads the monitors from the compositor. After you change the
   resolution, rotation, scale, or monitors, the next run draws new pictures.
   This takes 30 seconds or less.
-- The text stays 64 pixels from the top, right, and bottom edges, and 96
-  pixels from the left edge. A default Waybar does not cover the text.
+- The text stays 64 logical pixels from the top, right, and bottom edges,
+  and 96 logical pixels from the left edge. On a monitor with scale 2, that
+  is 128 and 192 physical pixels. A default Waybar does not cover the text.
 
 We tested these layouts:
 
@@ -509,8 +510,11 @@ The test results that decided the design are in [docs/decisions/](docs/decisions
   threats, and the oblast and raion boundaries.
 - The updater sends only GET requests, and it runs at most once every
   30 seconds. Each run requests `/api/v1/alerts` and `/api/v1/threats`.
-- The updater checks the boundary files at most once an hour, with a
-  conditional request. It keeps them in `~/.cache/wayland-air-raid-map/`.
+- The updater keeps the boundary files in `~/.cache/wayland-air-raid-map/`.
+  After a successful check, it checks them again after one hour, with a
+  conditional request. After a failed request, the next run, 30 seconds
+  later, tries again. If the cache is missing or cannot be written, each
+  check downloads the files again.
 - This repository does not contain NEPTUN's GeoJSON files. The boundary
   data belongs to its owners (OpenStreetMap and others).
 - Each map shows the attribution **Дані: neptun.in.ua**.
