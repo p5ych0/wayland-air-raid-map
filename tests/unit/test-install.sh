@@ -272,6 +272,34 @@ run_install --uninstall --add-start-line
 check 'two modes: status 2' 2 "$code"
 check_true 'options change nothing' test ! -e "$c/home/.local"
 
+# --- --allow-hyprpaper-fade ---
+FADE_LINE='hyprpaper 0.8.5 shows a short fade at each change of the map. The map changes only when the data changes. A hyprpaper after 0.8.5 ends the fade with no new install.'
+new_case fade-flag
+echo '{"compositor":"hyprland","backend":"hyprpaper","covers":[],"fade":true,"detail":"hyprpaper 0.8.5"}' > "$c/detect.json"
+echo '{"sizes":"1920x1080"}' > "$c/banner-sizes.json"
+run_install --allow-hyprpaper-fade
+check 'fade flag: status' 0 "$code"
+check 'fade flag: passed to detect' "gjs -m $root/updater/install-cli.js detect --allow-hyprpaper-fade" \
+    "$(grep ' detect' "$c/log")"
+check_true 'fade true: the marker is written' test -e "$app/allow-hyprpaper-fade"
+check 'fade true: the line is printed once' 1 "$(grep -cF "wayland-air-raid-map: $FADE_LINE" "$c/out")"
+echo '{"compositor":"hyprland","backend":"hyprpaper","covers":[],"fade":false}' > "$c/detect.json"
+: > "$c/log"
+run_install --allow-hyprpaper-fade
+check_true 'fade false with the flag: the marker is written' test -e "$app/allow-hyprpaper-fade"
+check 'fade false: no fade line' 0 "$(grep -c 'short fade' "$c/out")"
+: > "$c/log"
+run_install
+check 'no flag: detect has no flag' "gjs -m $root/updater/install-cli.js detect" "$(grep ' detect' "$c/log")"
+check_true 'no flag: a new install leaves no marker' test ! -e "$app/allow-hyprpaper-fade"
+run_install --allow-hyprpaper-fade --add-start-line
+check 'fade flag with --add-start-line: status' 0 "$code"
+run_install --uninstall --allow-hyprpaper-fade
+check 'fade flag with --uninstall: status' 0 "$code"
+check_true 'fade flag with --uninstall: the program is gone' test ! -e "$app"
+run_install --help
+check_true 'help lists the fade flag' grep -qF -- '  --allow-hyprpaper-fade  accept hyprpaper 0.8.5, which shows a short fade at each change of the map' "$c/out"
+
 # --- swaybg ---
 new_case swaybg-sway
 rm "$c/detect.json"

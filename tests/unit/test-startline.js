@@ -163,7 +163,7 @@ test('cli detect accepts hyprpaper 0.8.5 with --allow-hyprpaper-fade', async () 
     const r = await runCli(['detect', '--allow-hyprpaper-fade'],
         opts(HYPRLAND_ENV, HYPRPAPER_085, {procNames: new Set(['hyprpaper'])}));
     assertEqual(r.status, 0, r.stderr);
-    assertDeepEqual(out(r), {compositor: 'hyprland', backend: 'hyprpaper', covers: [], fade: true});
+    assertDeepEqual(out(r), {compositor: 'hyprland', backend: 'hyprpaper', covers: [], fade: true, detail: 'hyprpaper 0.8.5'});
 });
 test('cli detect accepts hyprpaper-git 0.8.5.r6 with no fade', async () => {
     for (const args of [['detect'], ['detect', '--allow-hyprpaper-fade']]) {

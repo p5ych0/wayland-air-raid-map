@@ -48,16 +48,18 @@ SWAYBG_PREFIX='swaybg is not supported'
 
 usage() {
     cat <<'EOF'
-Usage: ./install.sh [--add-start-line]
+Usage: ./install.sh [--add-start-line] [--allow-hyprpaper-fade]
        ./install.sh --uninstall
 Installs wayland-air-raid-map for the current user, or uninstalls it.
-  --add-start-line  add the start line to the compositor config. It edits only
-                    the Sway config and hyprland.conf (the script writes a
-                    backup first). For hyprland.lua and the niri config.kdl,
-                    it prints the line that you must add by hand.
-  --uninstall       stop the timer, put back the saved wallpaper, and delete
-                    all files
-  --help            show this help
+  --add-start-line        add the start line to the compositor config. It edits
+                          only the Sway config and hyprland.conf (the script
+                          writes a backup first). For hyprland.lua and the niri
+                          config.kdl, it prints the line that you must add by
+                          hand.
+  --allow-hyprpaper-fade  accept hyprpaper 0.8.5, which shows a short fade at each change of the map
+  --uninstall             stop the timer, put back the saved wallpaper, and
+                          delete all files
+  --help                  show this help
 EOF
 }
 
@@ -681,6 +683,11 @@ install_program() {
     # The pairs of BACKEND_DISABLED (backends/index.js), one in a line: failed.sh does not
     # use them. One source of truth for the updater and the failure banner.
     cli disabled-pairs > "$NEW/disabled-pairs"
+    # The user accepts the fade of hyprpaper 0.8.5 (updater/main.js reads the marker).
+    # Kept also when hyprpaper has a fix now, so that a later downgrade still runs.
+    if [ "$ALLOW_FADE" -eq 1 ]; then
+        : > "$NEW/allow-hyprpaper-fade"
+    fi
     # hyprpaper has no fill color ("contain" fills with black), so failed.sh shows a
     # banner of the full monitor size with "cover": draw one for each monitor size.
     # hyprpaper runs only on Hyprland; awww has a fill color.
@@ -823,7 +830,9 @@ take_lock() {
 }
 
 install_app() {
-    local add=$1 errors message detected covers program
+    local add=$1 errors message detected covers program fade detail
+    local -a detect_args=()
+    if [ "$ALLOW_FADE" -eq 1 ]; then detect_args=(--allow-hyprpaper-fade); fi
     local -a programs
     # 1. to 4.: checks. A failure changes nothing.
     require_gjs
@@ -837,7 +846,7 @@ install_app() {
     # The value now: the EXIT trap runs after the local variable is gone.
     # shellcheck disable=SC2064
     trap "rm -f -- $(printf '%q' "$errors")" EXIT
-    if ! detected=$(cli detect 2> "$errors"); then
+    if ! detected=$(cli detect ${detect_args[@]+"${detect_args[@]}"} 2> "$errors"); then
         message=$(cat "$errors")
         case ${message#"$APP: "} in
             "$SWAYBG_PREFIX"*) swaybg_steps ;;
@@ -851,6 +860,8 @@ install_app() {
     COMPOSITOR=$(json_fields "$detected" compositor 2> /dev/null) || COMPOSITOR=
     # swaybg or hyprpaper next to awww: "swaybg,hyprpaper" (the steps come at the end).
     covers=$(json_fields "$detected" covers 2> /dev/null) || covers=
+    fade=$(json_fields "$detected" fade 2> /dev/null) || fade=
+    detail=$(json_fields "$detected" detail 2> /dev/null) || detail=
 
     # 5. to 9.
     take_lock
@@ -869,6 +880,9 @@ install_app() {
     start_line "$add" || warn "the start line step failed"
     echo "$APP: installed. The wallpaper shows the map within a few seconds."
     echo "$APP: to uninstall, run: ./install.sh --uninstall"
+    if [ "$fade" = true ]; then
+        echo "$APP: ${detail:-hyprpaper 0.8.5} shows a short fade at each change of the map. The map changes only when the data changes. A hyprpaper after 0.8.5 ends the fade with no new install."
+    fi
     IFS=',' read -ra programs <<< "$covers"
     for program in "${programs[@]}"; do
         case $program in
@@ -1112,10 +1126,12 @@ uninstall_app() {
 
 mode=install
 add=0
+ALLOW_FADE=0
 for arg in "$@"; do
     case $arg in
         --help | -h) usage; exit 0 ;;
         --add-start-line) add=1 ;;
+        --allow-hyprpaper-fade) ALLOW_FADE=1 ;;
         --uninstall) mode=uninstall ;;
         *) usage >&2; exit 2 ;;
     esac

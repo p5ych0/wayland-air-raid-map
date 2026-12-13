@@ -165,7 +165,8 @@ export async function runCli(argv, {env, runner, procNames, readFile, live = soc
             // swaybg or hyprpaper next to awww: a warning, and the install goes on.
             const warnings = coverWarnings(compositor.name, backend, procNames);
             return {...ok({compositor: compositor.name, backend: backend.name, covers: coveringPrograms(backend, procNames),
-                fade: backend.fade === true}),
+                fade: backend.fade === true,
+                ...(backend.fade === true ? {detail: backend.fadeDetail} : {})}),
                 stderr: warnings.map(text => `${NAME}: warning: ${text}`).join('\n')};
         }
         case 'startline':
