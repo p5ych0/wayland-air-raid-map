@@ -334,7 +334,10 @@ The uninstall:
    shows a saved picture with crop scaling (`awww img --resize crop`), also
    when you set it with another scaling. hyprpaper shows a saved picture
    with `cover`.
-3. With awww: fills each monitor that still shows the map with black.
+3. Fills each monitor that still shows the map with black. awww fills it
+   with the color black. hyprpaper shows a black picture with `cover`. The
+   picture is `$XDG_RUNTIME_DIR/wayland-air-raid-map-cleared.png`, and it
+   goes away at logout.
 4. Removes the start lines that `--add-start-line` added.
 5. Deletes the program, the units, the cache, the state, and the pictures.
 
@@ -342,8 +345,6 @@ The uninstall prints what it did, for example
 `Restored the saved wallpaper on DP-1.`,
 `Cleared HDMI-A-1: it showed the map.`, or
 `Nothing was saved; cleared the map from DP-1.`
-The "cleared" messages apply to awww. With hyprpaper and no saved
-wallpaper, each monitor keeps the last map after the uninstall.
 
 If the uninstall cannot put back your wallpaper, it keeps the saved
 wallpaper in `~/.local/state/wayland-air-raid-map-saved-wallpaper.json`. If
@@ -376,6 +377,7 @@ is the start line, and only with `--add-start-line`.
 | `~/.local/state/wayland-air-raid-map-start-line.left` | Uninstall | The start lines that the uninstall could not remove. The next install or uninstall tries them again. |
 | `~/.local/state/wayland-air-raid-map-saved-wallpaper.json` | Uninstall | The saved wallpaper, if the uninstall could not put it back |
 | `$XDG_RUNTIME_DIR/wayland-air-raid-map.install.lock` | Install and uninstall | The lock: one install or uninstall at a time. The system deletes it at logout. |
+| `$XDG_RUNTIME_DIR/wayland-air-raid-map-cleared.png` | Uninstall, only with hyprpaper | The black picture on each monitor that showed the map. The system deletes it at logout. |
 
 These paths are the defaults. If you set `XDG_DATA_HOME`, `XDG_CONFIG_HOME`,
 `XDG_STATE_HOME`, or `XDG_CACHE_HOME`, the program uses those folders.

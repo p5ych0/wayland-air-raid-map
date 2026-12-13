@@ -5,6 +5,7 @@ import {fakeRunner} from '../lib/fake-runner.js';
 import {startLine} from '../../updater/startline.js';
 import {runCli} from '../../updater/install-cli.js';
 import {canonicalPath} from '../../updater/paths.js';
+import {removeTree} from '../lib/files.js';
 
 const HOME = '/home/u';
 const CMD = `${HOME}/.local/share/wayland-air-raid-map/start`;
@@ -334,6 +335,50 @@ test('cli clear-own clears the outputs that show the map', async () => {
     assertDeepEqual(out(r), {cleared: ['A']});
     assertDeepEqual(runner.calls.at(-1), ['awww', 'clear', '-o', 'A', '000000']);
 });
+// hyprpaper has no color: the outputs that still show the map get a black picture in
+// XDG_RUNTIME_DIR, outside the folders that the uninstall deletes.
+function hyprpaperDaemon(initial) {
+    const state = new Map(Object.entries(initial));
+    return fakeRunner([
+        [/^hyprctl hyprpaper wallpaper /, argv => {
+            const [output, path] = argv[3].split(', ');
+            state.set(output, canonicalPath(path));
+            return {};
+        }],
+        [/^hyprctl hyprpaper listactive$/, () => ({stdout: [...state].map(([o, p]) => `${o}: ${p}\n`).join('')})],
+    ]);
+}
+async function withRuntimeDir(body) {
+    const tmp = GLib.dir_make_tmp('startline-test-XXXXXX');
+    try {
+        await body(canonicalPath(tmp));
+    } finally {
+        removeTree(tmp);
+    }
+}
+test('cli restore with hyprpaper clears the outputs that show the map and have no saved wallpaper', () =>
+    withRuntimeDir(async run => {
+        const map = `${run}/wayland-air-raid-map/picture-a.png`;
+        const runner = hyprpaperDaemon({'eDP-1': map, 'DP-2': map});
+        const r = await runCli(['restore', '/f.json', `${run}/wayland-air-raid-map`, '/app'],
+            {env: {...HYPRLAND_ENV, XDG_RUNTIME_DIR: run}, runner, procNames: new Set(['hyprpaper']),
+                readFile: () => '{"backend":"hyprpaper","outputs":{"eDP-1":"/etc/hostname"}}'});
+        assertEqual(r.status, 0, r.stderr);
+        assertDeepEqual(out(r), {restored: ['eDP-1'], cleared: ['DP-2']});
+        assertDeepEqual(runner.calls.filter(c => c[2] === 'wallpaper').map(c => c[3]),
+            ['eDP-1, /etc/hostname, cover', `DP-2, ${run}/wayland-air-raid-map-cleared.png, cover`]);
+        assertEqual(GLib.file_test(`${run}/wayland-air-raid-map-cleared.png`, GLib.FileTest.EXISTS), true);
+    }));
+test('cli clear-own with hyprpaper shows black on the outputs that show the map', () =>
+    withRuntimeDir(async run => {
+        const runner = hyprpaperDaemon({A: `${run}/wayland-air-raid-map/picture-a.png`, B: '/etc/hostname'});
+        const r = await runCli(['clear-own', `${run}/wayland-air-raid-map`],
+            {env: {...HYPRLAND_ENV, XDG_RUNTIME_DIR: run}, runner, procNames: new Set(['hyprpaper']), readFile: () => null});
+        assertEqual(r.status, 0, r.stderr);
+        assertDeepEqual(out(r), {cleared: ['A']});
+        assertDeepEqual(runner.calls.filter(c => c[2] === 'wallpaper').map(c => c[3]),
+            [`A, ${run}/wayland-air-raid-map-cleared.png, cover`]);
+    }));
 test('cli clear-own fails with one line when no wallpaper program runs', async () => {
     const r = await runCli(['clear-own', '/x'], opts({SWAYSOCK: '/s'}, []));
     assertEqual(r.status, 1);

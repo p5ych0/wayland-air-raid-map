@@ -125,11 +125,11 @@ async function startLineCommand({env, runner, readFile}, cmd = null, absent = []
     return startLine(input);
 }
 
-// Fills each output that shows a file in one of the folders with black. A backend
-// without clearOwn (hyprpaper) clears nothing.
-async function clearOwn(backend, runner, folders) {
+// Fills each output that shows a file in one of the folders with black: awww with
+// awww clear, hyprpaper with a black picture in XDG_RUNTIME_DIR (backends/hyprpaper.js).
+async function clearOwn(backend, runner, folders, env) {
     if (folders.length === 0 || typeof backend.clearOwn !== 'function') return [];
-    return backend.clearOwn(runner, ownTest(folders));
+    return backend.clearOwn(runner, ownTest(folders), env.XDG_RUNTIME_DIR ? {runtimeDir: env.XDG_RUNTIME_DIR} : {});
 }
 
 // argv: the arguments after the script name. Returns {status, stdout, stderr}.
@@ -201,7 +201,7 @@ export async function runCli(argv, {env, runner, procNames, readFile, live = soc
             if (saved?.backend !== backend.name)
                 throw new Error(`The saved wallpaper is from ${saved?.backend}, but ${backend.name} runs. Start ${saved?.backend} and try again.`);
             const {restored, skipped} = await backend.restore(runner, saved);
-            const cleared = await clearOwn(backend, runner, args.slice(1));
+            const cleared = await clearOwn(backend, runner, args.slice(1), env);
             const missing = Object.entries(skipped ?? {});
             if (missing.length > 0) {
                 const done = restored?.length ? `restored ${restored.join(', ')}; ` : '';
@@ -214,7 +214,7 @@ export async function runCli(argv, {env, runner, procNames, readFile, live = soc
         case 'clear-own': {
             const compositor = requireCompositor(env);
             const backend = detectBackend(compositor.name, procNames);
-            return ok({cleared: await clearOwn(backend, runner, args)});
+            return ok({cleared: await clearOwn(backend, runner, args, env)});
         }
         case 'disabled-pairs':
             return {status: 0, stdout: [...BACKEND_DISABLED].map(pair => `${pair}\n`).join(''), stderr: ''};

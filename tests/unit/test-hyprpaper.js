@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import GdkPixbuf from 'gi://GdkPixbuf';
 import {removeTree} from '../lib/files.js';
 import {test, run, assertEqual, assertDeepEqual, assertRejects} from '../lib/assert.js';
 import {fakeRunner} from '../lib/fake-runner.js';
@@ -148,6 +149,56 @@ test('a symbolic link loop in the path makes no hyprctl call', async () => {
         const r = fakeRunner([[/wallpaper/, OK], [/listactive/, list('')]]);
         await assertRejects(fast.show(r, new Map([['DP-1', `${tmp}/a/x.png`]])), /Too many symbolic links/);
         assertEqual(r.calls.length, 0);
+    } finally {
+        removeTree(tmp);
+    }
+});
+
+// A fake hyprpaper: the wallpaper calls change what listactive shows.
+function fakeDaemon(initial) {
+    const state = new Map(Object.entries(initial));
+    const runner = fakeRunner([
+        [/^hyprctl hyprpaper wallpaper /, argv => {
+            const [output, path] = argv[3].split(', ');
+            state.set(output, path);
+            return OK;
+        }],
+        [/^hyprctl hyprpaper listactive$/, () => list([...state].map(([o, p]) => `${o}: ${p}\n`).join(''))],
+    ]);
+    return {runner, state};
+}
+
+// The uninstall must not leave the frozen map: in the label mode unchanged it looks current.
+test('clearOwn shows a black picture on each output that shows a picture of the program', async () => {
+    const tmp = GLib.dir_make_tmp('hyprpaper-test-XXXXXX');
+    try {
+        const real = GLib.canonicalize_filename(tmp, null);
+        const own = '/run/user/1/wayland-air-raid-map/picture-a.png';
+        const {runner, state} = fakeDaemon({A: own, B: '/home/u/w.png', C: own});
+        const cleared = await fast.clearOwn(runner, path => path.startsWith('/run/user/1/wayland-air-raid-map/'),
+            {runtimeDir: real});
+        const black = `${real}/wayland-air-raid-map-cleared.png`;
+        assertDeepEqual(cleared, ['A', 'C']);
+        assertDeepEqual(runner.calls.filter(c => c[2] === 'wallpaper'), [
+            ['hyprctl', 'hyprpaper', 'wallpaper', `A, ${black}, cover`],
+            ['hyprctl', 'hyprpaper', 'wallpaper', `C, ${black}, cover`]]);
+        assertEqual(state.get('B'), '/home/u/w.png', 'the wallpaper of the user stays');
+        const pixbuf = GdkPixbuf.Pixbuf.new_from_file(black);
+        const pixels = pixbuf.get_pixels();
+        assertEqual(pixels.length > 0, true);
+        assertEqual([...pixels].every((byte, i) => pixbuf.get_has_alpha() && i % 4 === 3 ? byte === 255 : byte === 0), true,
+            'the picture is opaque black');
+    } finally {
+        removeTree(tmp);
+    }
+});
+test('clearOwn writes no picture and makes no call when no output shows the map', async () => {
+    const tmp = GLib.dir_make_tmp('hyprpaper-test-XXXXXX');
+    try {
+        const {runner} = fakeDaemon({A: '/home/u/w.png'});
+        assertDeepEqual(await fast.clearOwn(runner, () => false, {runtimeDir: tmp}), []);
+        assertDeepEqual(runner.calls, [['hyprctl', 'hyprpaper', 'listactive']]);
+        assertEqual(GLib.file_test(`${tmp}/wayland-air-raid-map-cleared.png`, GLib.FileTest.EXISTS), false);
     } finally {
         removeTree(tmp);
     }

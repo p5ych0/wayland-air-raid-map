@@ -6,8 +6,10 @@
 // - hyprwm/hyprpaper src/ipc/IPC.cpp: the daemon accepts an absolute path that exists.
 // - hyprwm/hyprland-wiki content/hypr-ecosystem/user/hyprpaper.md (IPC section).
 // hyprctl runs std::filesystem::canonical on the path, so listactive reports the resolved path.
+import Cairo from 'cairo';
 import GLib from 'gi://GLib';
 import {canonicalPath} from '../updater/paths.js';
+import {renameFile, writePng} from '../updater/writer.js';
 
 const FIT_MODE = 'cover';
 const ACTIVE_LINE = /^([^\s:][^:]*): (\/.*)$/;
@@ -17,6 +19,10 @@ const ERROR_TEXT = /^error:/m;
 const OLD_ACTIVE_LINE = /^\S+ = \//m;
 const PRELOAD_TEXT = /preload/i;
 const OLD_VERSION = 'hyprpaper 0.8 or newer is required (found an older version).';
+// The black picture of clearOwn. It is in XDG_RUNTIME_DIR, but not in the folders of the
+// program that the uninstall deletes, so it stays on screen and goes away at logout.
+const CLEARED = 'wayland-air-raid-map-cleared.png';
+const CLEARED_SIZE = 16;
 
 function failure(argv, result) {
     const text = (result.stdout.trim() + ' ' + result.stderr.trim()).trim();
@@ -31,6 +37,22 @@ async function hyprctl(runner, argv, isOld) {
     if (isOld(result)) throw new Error(OLD_VERSION);
     if (result.status !== 0 || ERROR_TEXT.test(result.stdout)) throw failure(argv, result);
     return result.stdout;
+}
+
+// Writes a black PNG at path. A temporary file and a rename: hyprpaper never reads a
+// half-written file.
+function writeBlack(path) {
+    const surface = new Cairo.ImageSurface(Cairo.Format.RGB24, CLEARED_SIZE, CLEARED_SIZE);
+    try {
+        const cr = new Cairo.Context(surface);
+        cr.setSourceRGB(0, 0, 0);
+        cr.paint();
+        cr.$dispose();
+        writePng(surface, `${path}.tmp`);
+        renameFile(`${path}.tmp`, path);
+    } finally {
+        surface.finish();
+    }
 }
 
 function sleep(ms) {
@@ -105,6 +127,19 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
             }
             await backend.show(runner, map);
             return {restored: [...map.keys()], skipped};
+        },
+
+        // hyprpaper has no fill color, as awww clear has. Shows a black picture with cover on
+        // each output that shows a picture of the program (isOwn(path) is true), so that the
+        // frozen map does not stay: in the label mode unchanged it looks current. The
+        // picture goes in runtimeDir (XDG_RUNTIME_DIR). Returns those outputs.
+        async clearOwn(runner, isOwn, {runtimeDir = GLib.get_user_runtime_dir()} = {}) {
+            const own = [...(await backend.shown(runner))].filter(([, path]) => isOwn(path)).map(([output]) => output);
+            if (own.length === 0) return own;
+            const black = GLib.build_filenamev([runtimeDir, CLEARED]);
+            writeBlack(black);
+            await backend.show(runner, new Map(own.map(output => [output, black])));
+            return own;
         },
     };
     return backend;

@@ -1002,8 +1002,9 @@ list_text() {
 }
 
 # Puts back the saved wallpaper (pictures and colors). Then each output that still
-# shows a picture of the program gets black: a new awww-daemon shows a color, and an
-# install that saved nothing (or only colors) must not leave the frozen map. If the
+# shows a picture of the program gets black (awww: the color; hyprpaper: a black
+# picture in XDG_RUNTIME_DIR): a new awww-daemon shows a color, and an install that
+# saved nothing (or only colors) must not leave the frozen map. If the
 # restore fails, the saved file moves to KEPT, outside STATEDIR, and its path is
 # printed. Fails (status 1) if SAVED must stay where it is.
 restore_wallpaper() {
