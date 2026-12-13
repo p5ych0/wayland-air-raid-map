@@ -105,7 +105,7 @@ export async function resolveHyprpaper(backend, {runner, allowFade, check = chec
     const {fixed, detail, cached} = await check(runner, checkOptions);
     if (fixed) return backend;
     if (!allowFade) throw new Error(fadeRefusal(detail));
-    return {...backend, labelMode: 'unchanged', fade: true, fadeDetail: detail, fadeCached: cached === true};
+    return {...backend, fade: true, fadeDetail: detail, fadeCached: cached === true};
 }
 
 // The programs that draw a background surface next to awww. awww is chosen when one of

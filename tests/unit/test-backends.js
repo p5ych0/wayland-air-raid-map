@@ -167,6 +167,12 @@ test('resolveHyprpaper: hyprpaper 0.8.5 with the fade marker uses the unchanged 
     assertEqual(backend.fadeCached, false);
     assertEqual(typeof backend.show, 'function');
 });
+// The label mode comes from backends/hyprpaper.js only: the fade backend keeps it.
+test('resolveHyprpaper: the fade backend keeps the label mode of the backend', async () => {
+    const base = {...hyprpaperBackend(), labelMode: 'from-backend'};
+    const backend = await resolveHyprpaper(base, {runner: {}, allowFade: true, check: fakeCheck(OLD)});
+    assertEqual(backend.labelMode, 'from-backend');
+});
 // main.js prints the fade line only when the check ran the commands (fadeCached false).
 test('resolveHyprpaper: the fade backend carries the cached flag of the check', async () => {
     const backend = await resolveHyprpaper(hyprpaperBackend(),
