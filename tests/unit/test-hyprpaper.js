@@ -15,7 +15,7 @@ const fast = makeHyprpaper({intervalMs: 10, limitMs: 200});
 test('properties', () => {
     assertEqual(hyprpaper.name, 'hyprpaper');
     assertEqual(hyprpaper.fileNames, 'unique');
-    assertEqual(hyprpaper.labelMode, 'updated');
+    assertEqual(hyprpaper.labelMode, 'unchanged');
 });
 test('show sends one wallpaper call per output', async () => {
     const r = fakeRunner([[/^hyprctl hyprpaper wallpaper/, OK], [/listactive/, list('DP-1: /p/x.png\n')]]);

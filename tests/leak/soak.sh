@@ -10,8 +10,10 @@
 #   hyprland-updater   hyprland awww       updater  <seconds>
 #   hyprland-control   hyprland awww       control  <seconds>  60
 #   hyprpaper-control  hyprland hyprpaper  control  SOAK_HYPRPAPER_SECONDS (default 7200,
-#                      at most <seconds>)  30. Information only (hyprpaper issue #383):
-#                      hyprpaper is turned off, so no updater role uses it.
+#                      at most <seconds>)  30. Information only (hyprpaper issue #383).
+#                      hyprpaper on Hyprland is supported since 2026-12-13, but no role
+#                      here runs the updater with hyprpaper. The hyprpaper 0.8.5 package of
+#                      the VM is used, or hyprpaper from git with WAYLAND_TEST_HYPRPAPER=git.
 #   niri-updater       niri     awww       updater-only  SOAK_SHORT_SECONDS (default 3600,
 #                      at most <seconds>). The 1-hour run of the other pairs (spec 7.4):
 #                      an updater role with no control. Run it alone, with its own output

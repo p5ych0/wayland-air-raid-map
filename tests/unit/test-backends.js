@@ -149,8 +149,9 @@ test('resolveHyprpaper: a fixed hyprpaper uses the unchanged mode, with no fade'
     const check = fakeCheck(FIXED);
     const runner = {run: async () => ({status: 0, stdout: '', stderr: ''})};
     const options = {identity: '1:2', cacheFile: '/c', readFile: () => null, writeFile: () => {}};
-    const backend = await resolveHyprpaper(hyprpaperBackend(), {runner, allowFade: false, check, checkOptions: options});
-    assertEqual(backend.name, 'hyprpaper');
+    const base = hyprpaperBackend();
+    const backend = await resolveHyprpaper(base, {runner, allowFade: false, check, checkOptions: options});
+    assertEqual(backend, base);
     assertEqual(backend.labelMode, 'unchanged');
     assertEqual(backend.fade, undefined);
     assertEqual(backend.fadeDetail, undefined);

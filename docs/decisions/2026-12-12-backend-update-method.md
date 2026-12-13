@@ -87,7 +87,7 @@ The flicker scenario forces its updates in label mode `updated`, as for the othe
 
 | hyprpaper | Flicker rule | Flicker result | Label mode of the program | Status |
 |---|---|---|---|---|
-| `c642b41` (from git), run 1 | the rule of spec 5.6 (no wrong sample) | 85 of 100 pass (delay mean 300 ms, max 589 ms). Each of the 15 other updates has one (0,0,0) sample. | `unchanged` | supported |
+| `c642b41` (from git), run 1 | the rule of spec 5.6 (no wrong sample) | 85 of 100 pass (delay mean 300 ms, max 589 ms). Each of the 15 other updates has one (0,0,0) sample. With the rule `one-black` (the samples judged again), 100 of 100 pass. | `unchanged` | supported |
 | `c642b41` (from git), run 2 | `one-black`: at most one (0,0,0) sample, no other wrong sample | 100 of 100 pass (delay mean 96 ms, max 181 ms). No update has a (0,0,0) sample. | `unchanged` | supported |
 | 0.8.5 (Arch package), fade mode | info only: no (0,0,0) sample | 100 of 100 updates have 6 to 11 fade samples (mean 7.9). No update has a (0,0,0) sample. Delay mean 474 ms, max 563 ms. | `unchanged` | supported with `--allow-hyprpaper-fade` |
 
@@ -101,6 +101,7 @@ The results:
 - **hyprpaper from git, run 2.** All 139 checks of the run pass. No update has a (0,0,0) sample, and the delay is shorter.
   Run 1 was the first run after the provisioning of the VM, and its sampler took fewer samples (31 for each update, against 41 in run 2).
   The cause of the difference between the runs is not known. The black frame can come in some updates, and the rule `one-black` allows it.
+- **The black-frame rate is a lower bound.** The sampler sees about one frame in 50 to 110 ms, and a black frame lasts one frame (about 17 ms at 60 Hz). So the sampler misses most black frames.
 - **hyprpaper 0.8.5 in fade mode.** All 139 checks pass. Each update shows a fade of about 8 samples (about 450 ms) from the old picture to the new one.
   Example (update 2, yellow to red): (108,82,35), (131,75,49), (153,73,59), (165,71,64), (175,71,70), (181,70,73), (188,70,76), (192,71,78).
   No sample is (0,0,0).

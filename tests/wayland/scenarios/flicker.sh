@@ -133,18 +133,19 @@ flicker_all() {
     for ((i = 1; i <= flicker_n; i++)); do
         if flicker_update "$i"; then passed=$((passed + 1)); else failed=$((failed + 1)); fi
     done
-    grep -v ' pass ' "$OUT/flicker.txt" | head -n 5 | sed 's/^/#   failed update /'
+    [ "$flicker_info" = 1 ] || grep -v ' pass ' "$OUT/flicker.txt" | head -n 5 | sed 's/^/#   failed update /'
     awk '{ for (k = 2; k <= NF; k++) if ($k ~ /^delay_ms=/) { split($k, a, "="); if (a[2] > max) max = a[2]; sum += a[2]; n++ }
            for (k = 2; k <= NF; k++) if ($k ~ /^samples=/) { split($k, a, "="); s += a[2] } }
          END { if (n) printf "#   delay from the picture write to the first new frame: mean %d ms, max %d ms; %d samples\n", sum / n, max, s }' \
         "$OUT/flicker.txt"
-    echo "#   $passed of $flicker_n updates pass"
-    [ "$flicker_rule" != one-black ] ||
-        echo "#   rule one-black: $(grep -c ' black=[1-9]' "$OUT/flicker.txt") updates had a (0,0,0) sample"
+    # Info mode: the pass and fail of the judge do not apply.
     if [ "$flicker_info" = 1 ]; then
         flicker_info_counts
         return
     fi
+    echo "#   $passed of $flicker_n updates pass"
+    [ "$flicker_rule" != one-black ] ||
+        echo "#   rule one-black: $(grep -c ' black=[1-9]' "$OUT/flicker.txt") updates had a (0,0,0) sample"
     [ "$failed" -eq 0 ] && [ "$passed" -eq "$flicker_n" ]
 }
 

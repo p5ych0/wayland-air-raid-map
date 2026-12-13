@@ -54,8 +54,9 @@ hyprpaper_git() {
         pacman -Q hyprpaper-git
         echo "$(command -v hyprpaper): $(hyprpaper --version 2>&1 | head -n 1)"
     } > "$OUT/hyprpaper-build.txt" || return 1
-    cp "$build/build.log" "$OUT/hyprpaper-build.log"
+    cp "$build/build.log" "$OUT/hyprpaper-build.log" || return 1
     sed 's/^/# hyprpaper from git: /' "$OUT/hyprpaper-build.txt"
+    return 0
 }
 
 compositor_setup() {

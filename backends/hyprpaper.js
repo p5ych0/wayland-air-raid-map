@@ -44,8 +44,9 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
     const backend = {
         name: 'hyprpaper',
         fileNames: 'unique',
-        // resolveHyprpaper (index.js) changes this to unchanged for every hyprpaper.
-        labelMode: 'updated',
+        // unchanged: the picture changes only when the data changes. hyprpaper 0.8.5 shows a
+        // fade, and hyprpaper with the in-place fix can show one black frame, at a change.
+        labelMode: 'unchanged',
 
         timeoutMessage: (limit = limitMs) => `hyprpaper did not show the new picture in ${limit / 1000} s`,
 

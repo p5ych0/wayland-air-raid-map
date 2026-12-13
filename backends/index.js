@@ -90,16 +90,16 @@ const fadeRefusal = detail => `${detail} shows a short fade at each change of th
     'run ./install.sh --allow-hyprpaper-fade to accept the fade; or use awww (start awww-daemon). See the README.';
 
 // Returns the backend to use. A backend other than hyprpaper does not change. Every
-// hyprpaper uses the label mode unchanged, so the picture changes only when the data
-// changes. A hyprpaper with the in-place fix can show one black frame at a change
-// (docs/decisions/2026-12-12-backend-update-method.md); it needs no flag. A hyprpaper
-// without the fix is used only when allowFade is true (fewer fades). fadeDetail and
-// fadeCached come from the check. Otherwise it throws the refusal.
+// hyprpaper has the label mode unchanged (hyprpaper.js), so the picture changes only when
+// the data changes. A hyprpaper with the in-place fix can show one black frame at a change
+// (docs/decisions/2026-12-12-backend-update-method.md); it is returned as it is and needs
+// no flag. A hyprpaper without the fix is used only when allowFade is true (fewer fades).
+// fadeDetail and fadeCached come from the check. Otherwise it throws the refusal.
 // checkOptions go to check (checkHyprpaper: identity, cacheFile, readFile, writeFile).
 export async function resolveHyprpaper(backend, {runner, allowFade, check = checkHyprpaper, checkOptions}) {
     if (backend.name !== 'hyprpaper') return backend;
     const {fixed, detail, cached} = await check(runner, checkOptions);
-    if (fixed) return {...backend, labelMode: 'unchanged'};
+    if (fixed) return backend;
     if (!allowFade) throw new Error(fadeRefusal(detail));
     return {...backend, labelMode: 'unchanged', fade: true, fadeDetail: detail, fadeCached: cached === true};
 }
