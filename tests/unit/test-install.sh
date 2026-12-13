@@ -273,7 +273,7 @@ check 'two modes: status 2' 2 "$code"
 check_true 'options change nothing' test ! -e "$c/home/.local"
 
 # --- --allow-hyprpaper-fade ---
-FADE_LINE='hyprpaper 0.8.5 shows a short fade at each change of the map. The map changes only when the data changes. A hyprpaper after 0.8.5 ends the fade with no new install.'
+FADE_LINE='hyprpaper 0.8.5 shows a short fade at each change of the map. The map changes only when the data changes. A hyprpaper after 0.8.5 ends the fade with no new install, after hyprpaper starts again (for example at the next login).'
 new_case fade-flag
 echo '{"compositor":"hyprland","backend":"hyprpaper","covers":[],"fade":true,"detail":"hyprpaper 0.8.5"}' > "$c/detect.json"
 echo '{"sizes":"1920x1080"}' > "$c/banner-sizes.json"

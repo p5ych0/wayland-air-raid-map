@@ -120,8 +120,9 @@ hyprpaper 0.8.5 shows a short fade at each change of the map. Choose one: instal
 ```
 
 To accept the fade, run `./install.sh --allow-hyprpaper-fade` (see
-[Install](#install)). When hyprpaper gets the fix later, the fade stops. You
-need not install again.
+[Install](#install)). When hyprpaper gets the fix later, the fade stops after
+hyprpaper starts again, for example at the next login. The updater checks
+the version once for each hyprpaper process. You need not install again.
 
 To use awww on Hyprland instead of hyprpaper:
 

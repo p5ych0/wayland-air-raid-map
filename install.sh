@@ -881,7 +881,7 @@ install_app() {
     echo "$APP: installed. The wallpaper shows the map within a few seconds."
     echo "$APP: to uninstall, run: ./install.sh --uninstall"
     if [ "$fade" = true ]; then
-        echo "$APP: ${detail:-hyprpaper 0.8.5} shows a short fade at each change of the map. The map changes only when the data changes. A hyprpaper after 0.8.5 ends the fade with no new install."
+        echo "$APP: ${detail:-hyprpaper 0.8.5} shows a short fade at each change of the map. The map changes only when the data changes. A hyprpaper after 0.8.5 ends the fade with no new install, after hyprpaper starts again (for example at the next login)."
     fi
     IFS=',' read -ra programs <<< "$covers"
     for program in "${programs[@]}"; do
