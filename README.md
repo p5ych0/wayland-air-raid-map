@@ -22,7 +22,10 @@ output, live NEPTUN data (12 December 2026, 04:00 UTC).
 ## Requirements
 
 - Arch Linux or a derivative. We test only on Arch.
-- Hyprland, Sway, or niri, with awww.
+- Hyprland, Sway, or niri, with awww. On Hyprland, you can also use
+  hyprpaper after 0.8.5, or `hyprpaper-git` on Arch. hyprpaper 0.8.5 works
+  with `--allow-hyprpaper-fade` (see
+  [hyprpaper on Hyprland](#hyprpaper-on-hyprland)).
 - A systemd user session.
 - Internet access to `neptun.in.ua` over HTTPS, and the system CA
   certificates (package `ca-certificates`).
@@ -42,7 +45,8 @@ never runs them.
 | `flock` | `util-linux` | `util-linux` | `util-linux` |
 
 The installer also finds the wallpaper program that runs. On Arch, awww is in
-the package `awww`.
+the package `awww`. hyprpaper is in the package `hyprpaper` (0.8.5), or in
+the AUR package `hyprpaper-git` (from git).
 
 To install these packages on Arch:
 
@@ -61,38 +65,62 @@ not start a second wallpaper program.
 
 | Compositor | Tested version | awww | hyprpaper |
 |---|---|---|---|
-| Hyprland | 0.57.2 | Supported and tested | Turned off in this version |
+| Hyprland | 0.57.2 | Supported and tested | Supported and tested: from git, or 0.8.5 with `--allow-hyprpaper-fade` |
 | Sway | 1.12 | Supported and tested | Not supported |
 | niri | 26.04 | Supported and tested | Not supported |
 
 We tested with Arch Linux packages of December 2026. The versions were
-awww 0.12.1, hyprpaper 0.8.5, GJS 1.90.2, and systemd 262. The updater also
+awww 0.12.1, hyprpaper 0.8.5, GJS 1.90.2, and systemd 262. hyprpaper from git
+was `hyprpaper-git 0.8.5.r6.gc642b41-1` (commit `c642b41`). The updater also
 accepts `swww`, the old name of awww.
 
 The tests ran in disposable test machines. Sway and niri ran in a Podman
 container. Hyprland ran in a QEMU/KVM virtual machine. All checks pass for
 the pairs sway/awww, hyprland/awww, and niri/awww. In each pair, 100 picture
-changes in a row showed no black, empty, or background frame.
+changes in a row showed no black, empty, or background frame. For
+hyprland/hyprpaper, see the next section.
 
 The test machines are in
 [docs/decisions/2026-12-12-test-environment.md](docs/decisions/2026-12-12-test-environment.md).
 The results are in
 [docs/decisions/2026-12-12-backend-update-method.md](docs/decisions/2026-12-12-backend-update-method.md).
 
-#### hyprpaper on Hyprland: turned off
+#### hyprpaper on Hyprland
 
-hyprpaper 0.8.5 makes a new surface for each new picture. Between the old
-surface and the new surface, Hyprland shows its background. This flash
-occurred in each of 100 test updates, also with the animations turned off.
-So this version does not use hyprpaper.
+hyprpaper 0.8.5 makes a new surface for each new picture. You then see a
+short fade, about half a second, at each change of the map. hyprpaper commit
+`c642b41` changes the picture in place, with no new surface. No hyprpaper
+release has this commit yet. On Arch, the AUR package `hyprpaper-git` builds
+it.
 
-If hyprpaper runs on Hyprland, the installer stops with this message:
+The updater finds the fix by itself: a hyprpaper version after 0.8.5, or the
+package `hyprpaper-git` at 0.8.5.r6 or later. For a hyprpaper with the fix,
+you need no option.
+
+With each hyprpaper, the map uses the label mode `unchanged`. The time at the
+top right is the time of the last change of the data, with the words
+**без змін з** (no change since). The picture changes only when the alerts
+or the threats change, not each minute. So a fade or a black frame comes
+only at a change of the data.
+
+**The rare black frame.** hyprpaper from git can show one black frame at a
+change of the map. In the test machine, the first test run had one black
+frame in 15 of 100 changes. The second test run had no black frame in 100
+changes. No test showed the Hyprland background or a fade. A black frame
+shows for about one frame of the monitor (about 17 ms at 60 Hz).
+
+**hyprpaper 0.8.5.** If hyprpaper 0.8.5 runs, the installer stops with this
+message:
 
 ```
-hyprpaper on Hyprland is not supported in this version: it shows the background between two pictures. Use awww: start awww-daemon, remove the line that starts hyprpaper, and run pkill -x hyprpaper (hyprpaper can cover awww). See the README.
+hyprpaper 0.8.5 shows a short fade at each change of the map. Choose one: install hyprpaper-git from the AUR, or wait for a hyprpaper release after 0.8.5; run ./install.sh --allow-hyprpaper-fade to accept the fade; or use awww (start awww-daemon). See the README.
 ```
 
-To use awww on Hyprland:
+To accept the fade, run `./install.sh --allow-hyprpaper-fade` (see
+[Install](#install)). When hyprpaper gets the fix later, the fade stops. You
+need not install again.
+
+To use awww on Hyprland instead of hyprpaper:
 
 1. Install awww: `sudo pacman -S --needed awww`.
 2. Start `awww-daemon` from your Hyprland config.
@@ -170,6 +198,13 @@ cd wayland-air-raid-map
 
 The installer prints `wayland-air-raid-map: installed.` The wallpaper shows
 the map within a few seconds.
+
+With hyprpaper 0.8.5 on Hyprland, add the option `--allow-hyprpaper-fade`:
+`./install.sh --allow-hyprpaper-fade`. With this option, you accept a short
+fade at each change of the map (see
+[hyprpaper on Hyprland](#hyprpaper-on-hyprland)). The installer then prints
+`hyprpaper 0.8.5 shows a short fade at each change of the map.` A hyprpaper
+with the fix needs no option. Use the option again at each update.
 
 Only one install or uninstall can run at a time. If another one runs, the
 install stops with `another install or uninstall is running`. Wait until the
@@ -288,11 +323,12 @@ the first install.
 The uninstall:
 
 1. Stops and disables the timer.
-2. Puts back the wallpaper that awww showed before the first install: the
-   picture, or the color of a new `awww-daemon`. It shows a saved picture
-   with crop scaling (`awww img --resize crop`), also when you set it with
-   another scaling.
-3. Fills each monitor that still shows the map with black.
+2. Puts back the wallpaper that awww or hyprpaper showed before the first
+   install. With awww: the picture, or the color of a new `awww-daemon`. awww
+   shows a saved picture with crop scaling (`awww img --resize crop`), also
+   when you set it with another scaling. hyprpaper shows a saved picture
+   with `cover`.
+3. With awww: fills each monitor that still shows the map with black.
 4. Removes the start lines that `--add-start-line` added.
 5. Deletes the program, the units, the cache, the state, and the pictures.
 
@@ -343,9 +379,10 @@ manager. It imports each of these variables that your session has:
 that your session does not have from the user manager. Then it starts the
 timer.
 
-While the timer runs, each run checks the file that awww shows on each
-monitor. If a monitor shows another file, the run shows the map there again.
-So a wallpaper that you set with `awww img` stays only until the next run.
+While the timer runs, each run checks the file that awww or hyprpaper shows
+on each monitor. If a monitor shows another file, the run shows the map there
+again. So a wallpaper that you set with `awww img` or
+`hyprctl hyprpaper wallpaper` stays only until the next run.
 To use your own wallpaper again, uninstall the program.
 
 ## What the map shows
@@ -414,11 +451,15 @@ niri. On niri, layout 3 used a portrait output, not a rotation.
   run. A change in the NEPTUN data shows within 30 seconds plus the time of
   one run. On a slow network, each request can take up to 15 seconds
   (the time limit of a request).
-- **Picture changes.** The status time changes each minute, so the picture
-  changes at least once a minute. awww shows each new picture with no
-  transition.
+- **Picture changes.** With awww, the status time changes each minute, so
+  the picture changes at least once a minute. awww shows each new picture
+  with no transition. With hyprpaper, the picture changes only when the data
+  changes. hyprpaper 0.8.5 shows a short fade at each change. hyprpaper from
+  git can show one black frame at a change (see
+  [hyprpaper on Hyprland](#hyprpaper-on-hyprland)).
 - **Size cap.** Each picture has 16,600,000 pixels or fewer. For a larger
-  monitor, the updater scales the picture down, and awww scales it up again.
+  monitor, the updater scales the picture down, and the wallpaper program
+  scales it up again.
 - **Language.** The text on the picture is in Ukrainian only.
 - **Not supported:** other compositors, X11 window managers, systems
   without a systemd user session, the lock screen, and two compositor
@@ -449,7 +490,9 @@ The 24-hour runs with the real timer against NEPTUN measure the memory and
 CPU time of the updater and of awww-daemon.
 
 The 24-hour soak of 2026-12-12 passed every check, with awww on Sway and
-on Hyprland. A 1-hour run on niri also passed.
+on Hyprland. A 1-hour run on niri also passed. A 24-hour soak with hyprpaper
+from git on Hyprland started on 2026-12-13. Its results are not in this
+README yet.
 
 | Compositor | Runs | Failed runs | Updater CPU | awww-daemon memory growth | awww-daemon CPU |
 | --- | --- | --- | --- | --- | --- |
@@ -485,10 +528,12 @@ test machine. They do not change your computer.
 tests/wayland/run.sh sway awww
 tests/wayland/run.sh niri awww
 tests/wayland/run.sh hyprland awww
+WAYLAND_TEST_HYPRPAPER=git WAYLAND_TEST_FLICKER_RULE=one-black tests/wayland/run.sh hyprland hyprpaper
 ```
 
 Sway and niri need Podman. Hyprland needs QEMU, KVM, and a host GPU with
-OpenGL. The header of `tests/wayland/run.sh` gives the scenarios and the
+OpenGL. `WAYLAND_TEST_HYPRPAPER=git` uses hyprpaper from git in the test
+machine. The header of `tests/wayland/run.sh` gives the scenarios and the
 variables.
 
 The leak checks are in `tests/leak/`. The resources decision gives the
@@ -501,7 +546,8 @@ These environment variables change a run for tests:
 
 - `AIR_RAID_MAP_API_BASE`: another server instead of `https://neptun.in.ua`.
 - `AIR_RAID_MAP_DISPLAY`: a fixed layout, for example `1920x1080@1`.
-- `AIR_RAID_MAP_LABEL_MODE`: `updated` (the default) or `unchanged`.
+- `AIR_RAID_MAP_LABEL_MODE`: `updated` (the default with awww) or
+  `unchanged` (the default with hyprpaper).
 
 The design is in
 [docs/superpowers/specs/](docs/superpowers/specs/2026-12-11-wayland-air-raid-map-design.md).
