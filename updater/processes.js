@@ -40,3 +40,32 @@ export function processNames(procDir = '/proc', uid = ownUid()) {
     }
     return names;
 }
+
+// '<pid>:<starttime>' of the first process of uid with this comm, or null. The start
+// time is field 22 of /proc/<pid>/stat: the 20th field after the last ")" (the comm
+// can hold spaces and ")"). A pid with another start time is another process.
+export function processIdentity(name, procDir = '/proc', uid = ownUid()) {
+    const dir = GLib.Dir.open(procDir, 0);
+    try {
+        let entry;
+        while ((entry = dir.read_name()) !== null) {
+            if (!/^\d+$/.test(entry))
+                continue;
+            try {
+                if (realUid(readText(`${procDir}/${entry}/status`)) !== uid)
+                    continue;
+                if (readText(`${procDir}/${entry}/comm`).trim() !== name)
+                    continue;
+                const stat = readText(`${procDir}/${entry}/stat`);
+                const fields = stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/);
+                if (fields.length >= 20)
+                    return `${entry}:${fields[19]}`;
+            } catch (e) {
+                // The process ended.
+            }
+        }
+    } finally {
+        dir.close();
+    }
+    return null;
+}

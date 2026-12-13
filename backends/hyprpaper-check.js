@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+// Tells a hyprpaper that changes the picture in place from hyprpaper 0.8.5, which flickers.
+// Upstream commit c642b41 (6 commits after v0.8.5) fixes it. A git build of that commit
+// still prints "hyprpaper v0.8.5", so the check also reads the pacman package version.
+const CHECK_TIMEOUT_MS = 2000;
+const FIXED_AFTER = [0, 8, 5];
+const FIXED_REVISION = 6;
+
+function compare(a, b) {
+    for (let i = 0; i < 3; i++) {
+        if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+// 'hyprpaper v0.8.5' -> [0, 8, 5], or null.
+export function parseHyprpaperVersion(text) {
+    const m = /hyprpaper v(\d+)\.(\d+)\.(\d+)/.exec(text ?? '');
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+// 'hyprpaper-git 0.8.5.r6.gc642b41-1' -> {version: [0, 8, 5], revision: 6}, or null.
+// A version with no .rN part has revision 0.
+export function parsePacmanGit(text) {
+    const m = /^hyprpaper-git (\d+)\.(\d+)\.(\d+)(?:\.r(\d+))?/m.exec(text ?? '');
+    if (!m) return null;
+    return {version: [Number(m[1]), Number(m[2]), Number(m[3])], revision: Number(m[4] ?? 0)};
+}
+
+export function hasInPlaceFix({versionText, pacmanText}) {
+    const version = parseHyprpaperVersion(versionText);
+    if (version && compare(version, FIXED_AFTER) > 0) return true;
+    const git = parsePacmanGit(pacmanText);
+    if (!git) return false;
+    const order = compare(git.version, FIXED_AFTER);
+    return order > 0 || (order === 0 && git.revision >= FIXED_REVISION);
+}
+
+function describe({versionText, pacmanText}) {
+    const git = parsePacmanGit(pacmanText);
+    if (git) {
+        const base = git.version.join('.');
+        return `hyprpaper-git ${git.revision > 0 ? `${base}.r${git.revision}` : base}`;
+    }
+    const version = parseHyprpaperVersion(versionText);
+    return version ? `hyprpaper ${version.join('.')}` : 'hyprpaper (version unknown)';
+}
+
+// A command that fails, times out or is missing gives null.
+async function outputOf(runner, argv) {
+    try {
+        const result = await runner.run(argv, {timeoutMs: CHECK_TIMEOUT_MS});
+        return result.status === 0 ? result.stdout : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function readCache(readFile, cacheFile) {
+    try {
+        const cache = JSON.parse(readFile(cacheFile));
+        if (cache && typeof cache.identity === 'string' && typeof cache.fixed === 'boolean' &&
+            typeof cache.detail === 'string') return cache;
+    } catch (e) {
+        // No cache, or a cache that is not valid.
+    }
+    return null;
+}
+
+// identity is '<pid>:<starttime>' of the running hyprpaper, or null. The verdict is
+// cached per identity: a new process runs the commands again.
+export async function checkHyprpaper(runner, {identity, cacheFile, readFile, writeFile}) {
+    if (identity !== null) {
+        const cache = readCache(readFile, cacheFile);
+        if (cache && cache.identity === identity) return {fixed: cache.fixed, detail: cache.detail};
+    }
+    const texts = {
+        versionText: await outputOf(runner, ['hyprpaper', '--version']),
+        pacmanText: await outputOf(runner, ['pacman', '-Q', 'hyprpaper-git']),
+    };
+    const verdict = {fixed: hasInPlaceFix(texts), detail: describe(texts)};
+    if (identity !== null) {
+        try {
+            writeFile(cacheFile, JSON.stringify({identity, ...verdict}));
+        } catch (e) {
+            // The verdict is correct without the cache.
+        }
+    }
+    return verdict;
+}
