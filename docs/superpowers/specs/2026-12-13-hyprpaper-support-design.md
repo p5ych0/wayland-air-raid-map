@@ -103,3 +103,17 @@ Version 0.2.0: a new supported backend.
 - The name and the location of the file that records the choice.
 - How a run notices that the hyprpaper binary changed.
 - The exact wording of the messages, in the style of the existing ones.
+
+## Change after the gate (owner, 2026-12-13)
+
+The flicker test with hyprpaper from git at `c642b41` passed 85 of 100 updates in the Hyprland VM.
+In the 15 other updates, one sample was (0,0,0) between the two pictures, 159 to 378 ms after the write: the black background of hyprpaper for one frame.
+There was no fade and no Hyprland background frame.
+
+The owner chose to support the fixed hyprpaper with fewer changes:
+
+- **A hyprpaper with the fix** needs no flag, but uses label mode `unchanged`. The picture changes only when the data changes, so the rare black frame comes rarely.
+- **hyprpaper 0.8.5** still needs `--allow-hyprpaper-fade`, in label mode `unchanged`.
+- **The flicker gate for the fixed hyprpaper** is: each update shows the new picture within 2 seconds; no sample shows the Hyprland background or a blend of the two pictures; a wrong sample can only be (0,0,0), and at most one in each update. The test reports the count.
+- **Upstream:** a draft bug report for hyprpaper goes to the owner, who files it.
+- The README states the rare black frame.
