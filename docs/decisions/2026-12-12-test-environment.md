@@ -59,6 +59,17 @@ The session script of each compositor (`session-<compositor>.sh`) gives the scen
 - Hyprland 0.57 reads `~/.config/hypr/hyprland.lua`. Runtime monitor changes use `hyprctl eval 'hl.monitor({...})'`.
 - The test config sets `cursor = { invisible = true }`. Without a pointer, Hyprland draws its cursor in the middle of the screen, and the cursor is in the screenshots.
 
+## hyprpaper from git in the VM (2026-12-13)
+
+- `vm-provision.sh` also installs `base-devel`, `cmake`, `git`, `hyprwayland-scanner` and `wayland-protocols`.
+- It builds the package `hyprpaper-git` at commit `c642b4101c01fa735752c3e747b5b41139c1cb17` with makepkg, as the AUR package does. The version is `0.8.5.r6.gc642b41-1`.
+  The package goes to `/srv/hyprpaper-git/` with its build log. It is not installed: the provisioned disk keeps the hyprpaper 0.8.5 package.
+- The package and not a binary in `/usr/local/bin`: the build prints `hyprpaper v0.8.5`, and the updater finds the fix only with `pacman -Q hyprpaper-git`.
+- `WAYLAND_TEST_HYPRPAPER=git`: before the login, `session-hyprland.sh` removes the hyprpaper package and installs `hyprpaper-git`. This changes only the disk of the run, which vm.sh deletes after the run.
+  `hyprpaper-build.txt` in the output folder has the commit, the package version and `hyprpaper --version`.
+- The Arch packages of 2026-12-13 are new enough for `c642b41` (it needs hyprlang 0.6.0, hyprutils 0.2.4 and hyprtoolkit 0.4.1 or newer). No other library is built from git.
+- A new provisioning on 2026-12-13 got: Hyprland 0.57.2, hyprpaper 0.8.5, awww 0.12.1, hyprtoolkit 0.8.0, hyprutils 0.14.5, hyprlang 0.6.8, hyprwire 0.3.1, Mesa 26.3.1, Linux 7.3.8. The base image `v20261201.633489` did not change.
+
 ## The session target
 
 - **Hyprland 0.57 ships `hyprland-session.target`.** The target binds `graphical-session.target`.
