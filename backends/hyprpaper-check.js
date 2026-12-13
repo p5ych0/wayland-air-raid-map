@@ -46,13 +46,19 @@ function describe({versionText, pacmanText}) {
     return version ? `hyprpaper ${version.join('.')}` : 'hyprpaper (version unknown)';
 }
 
-// A command that fails, times out or is missing gives null.
+// runCommand (updater/command.js) rejects with '<program>: not found' when the program
+// does not exist.
+const NOT_FOUND = /: not found$/;
+
+// Returns {text, final}. A command that fails or is missing gives text null. final is
+// false when the command timed out or threw for another reason: that is not an answer,
+// so the verdict must not go into the cache.
 async function outputOf(runner, argv) {
     try {
         const result = await runner.run(argv, {timeoutMs: CHECK_TIMEOUT_MS});
-        return result.status === 0 ? result.stdout : null;
+        return {text: result.status === 0 ? result.stdout : null, final: true};
     } catch (e) {
-        return null;
+        return {text: null, final: NOT_FOUND.test(String(e?.message ?? e))};
     }
 }
 
@@ -68,19 +74,20 @@ function readCache(readFile, cacheFile) {
 }
 
 // identity is '<pid>:<starttime>' of the running hyprpaper, or null. The verdict is
-// cached per identity: a new process runs the commands again. Returns {fixed, detail,
-// cached}: cached is true when the cache answered and no command ran.
+// cached per identity: a new process runs the commands again. A verdict after a command
+// that timed out (or threw for a reason other than "not found") is used for this run but
+// is not cached, so the next run checks again. Returns {fixed, detail, cached}: cached is
+// true when the cache answered and no command ran.
 export async function checkHyprpaper(runner, {identity, cacheFile, readFile, writeFile}) {
     if (identity !== null) {
         const cache = readCache(readFile, cacheFile);
         if (cache && cache.identity === identity) return {fixed: cache.fixed, detail: cache.detail, cached: true};
     }
-    const texts = {
-        versionText: await outputOf(runner, ['hyprpaper', '--version']),
-        pacmanText: await outputOf(runner, ['pacman', '-Q', 'hyprpaper-git']),
-    };
+    const version = await outputOf(runner, ['hyprpaper', '--version']);
+    const pacman = await outputOf(runner, ['pacman', '-Q', 'hyprpaper-git']);
+    const texts = {versionText: version.text, pacmanText: pacman.text};
     const verdict = {fixed: hasInPlaceFix(texts), detail: describe(texts)};
-    if (identity !== null) {
+    if (identity !== null && version.final && pacman.final) {
         try {
             writeFile(cacheFile, JSON.stringify({identity, ...verdict}));
         } catch (e) {

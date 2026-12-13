@@ -113,6 +113,43 @@ test('corrupt cache', async () => {
     assertEqual(m.store.writes, 1);
     assertEqual(JSON.parse(m.store.text).identity, '42:100');
 });
+// A timeout (or another error) is not an answer: the verdict holds for this run only, and
+// the next run checks again. "not found" (no pacman on a system that is not Arch) is an answer.
+test('a command that timed out is not cached', async () => {
+    const m = memory();
+    const runner = fakeRunner([
+        [/^hyprpaper --version/, {stdout: 'hyprpaper v0.8.5\n'}],
+        [/^pacman/, () => {
+            throw new Error('pacman: no answer in 2 s');
+        }],
+    ]);
+    const first = await checkHyprpaper(runner, {identity: '42:100', cacheFile: '/c', ...m});
+    assertEqual(first.fixed, false);
+    assertEqual(m.store.writes, 0);
+    const second = await checkHyprpaper(runner, {identity: '42:100', cacheFile: '/c', ...m});
+    assertEqual(second.cached, false);
+    assertEqual(runner.calls.length, 4);
+});
+test('a command that threw for another reason is not cached', async () => {
+    const m = memory();
+    const runner = fakeRunner([[/./, () => {
+        throw new Error('The run used its time budget of 22 s.');
+    }]]);
+    await checkHyprpaper(runner, {identity: '42:100', cacheFile: '/c', ...m});
+    assertEqual(m.store.writes, 0);
+});
+test('a missing pacman is cached', async () => {
+    const m = memory();
+    const runner = fakeRunner([
+        [/^hyprpaper --version/, {stdout: 'hyprpaper v0.8.5\n'}],
+        [/^pacman/, () => {
+            throw new Error('pacman: not found');
+        }],
+    ]);
+    await checkHyprpaper(runner, {identity: '42:100', cacheFile: '/c', ...m});
+    assertEqual(m.store.writes, 1);
+    assertDeepEqual(JSON.parse(m.store.text), {identity: '42:100', fixed: false, detail: 'hyprpaper 0.8.5'});
+});
 test('null identity: no cache', async () => {
     const m = memory(JSON.stringify({identity: null, fixed: true, detail: 'x'}));
     const runner = gitRunner();
