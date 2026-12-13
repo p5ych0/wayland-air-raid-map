@@ -576,6 +576,29 @@ check_true 'a failed timer start: message' grep -qxF 'The install failed. The pr
 check_true 'a failed timer start: the wait message' \
     grep -qxF 'Restoring the previous install; please wait (Ctrl-C is ignored until this ends).' "$c/err"
 
+# The fade marker is part of the program folder: a failed reinstall puts back the old
+# folder with its marker, and an old folder without the marker stays without it.
+new_case failed-reinstall-marker
+run_install --allow-hyprpaper-fade
+: > "$app/marker"
+: > "$c/start.fail"
+: > "$c/timer.active"
+run_install
+check_true 'a failed reinstall without the flag: status not 0' test "$code" -ne 0
+check_true 'a failed reinstall puts back the old program' test -e "$app/marker"
+check_true 'a failed reinstall puts back the fade marker' test -e "$app/allow-hyprpaper-fade"
+rm -f "$c/start.fail" "$c/timer.active"
+run_install
+check_true 'a new install without the flag: no fade marker' test ! -e "$app/allow-hyprpaper-fade"
+: > "$app/marker"
+: > "$c/start.fail"
+: > "$c/timer.active"
+run_install --allow-hyprpaper-fade
+check_true 'a failed reinstall with the flag: status not 0' test "$code" -ne 0
+check_true 'a failed reinstall with the flag puts back the old program' test -e "$app/marker"
+check_true 'a failed reinstall with the flag: the old program stays without the marker' \
+    test ! -e "$app/allow-hyprpaper-fade"
+
 # SIGTERM right after the timer starts, before the install is complete: the recovery
 # stops the units first, then deletes them. Nothing stays active.
 new_case term-after-start-first
