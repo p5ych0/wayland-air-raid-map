@@ -24,6 +24,7 @@ printf '%s' "$name" >> "$log"
 for a in "\$@"; do printf ' [%s]' "\$a" >> "$log"; done
 echo >> "$log"
 [ "$name" != hyprctl ] || [ "\$1" != monitors ] || cat "$tmp/monitors.txt"
+[ "$name" != hyprctl ] || [ "\${2:-}" != listactive ] || [ ! -f "$tmp/listactive.txt" ] || cat "$tmp/listactive.txt"
 [ "$name" != systemctl ] || [ -z "\${FAKE_SYSTEMCTL_FAIL:-}" ] || exit 1
 exit 0
 EOF2
@@ -79,6 +80,7 @@ run_failed "hyprpaper" /b/banner.png "${hypr_env[@]}"
 check "failed.sh with hyprpaper sets each output: exit" 0 "$(cat "$tmp/code")"
 check "failed.sh with hyprpaper sets each output" \
     "hyprctl [monitors]
+hyprctl [hyprpaper] [listactive]
 hyprctl [hyprpaper] [wallpaper] [DP-1, /b/banner.png, contain]
 hyprctl [hyprpaper] [wallpaper] [HDMI-A-1, /b/banner.png, contain]" "$(calls)"
 
@@ -91,6 +93,7 @@ mkdir -p "$tmp/app"
 run_failed "hyprpaper" "$tmp/app/banner.png" "${hypr_env[@]}"
 check "failed.sh with hyprpaper shows the banner of the monitor size with cover" \
     "hyprctl [monitors]
+hyprctl [hyprpaper] [listactive]
 hyprctl [hyprpaper] [wallpaper] [DP-1, $tmp/app/banner-1920x1080.png, cover]
 hyprctl [hyprpaper] [wallpaper] [HDMI-A-1, $tmp/app/banner-1920x1080.png, cover]" "$(calls)"
 check "failed.sh with hyprpaper and full-size banners: exit" 0 "$(cat "$tmp/code")"
@@ -106,10 +109,50 @@ cp "$tmp/monitors.txt" "$tmp/monitors-two.txt"
 run_failed "hyprpaper" "$tmp/app/banner.png" "${hypr_env[@]}"
 check "failed.sh with hyprpaper: rotated monitors and sizes without a banner" \
     "hyprctl [monitors]
+hyprctl [hyprpaper] [listactive]
 hyprctl [hyprpaper] [wallpaper] [DP-2, $tmp/app/banner-1440x2560.png, cover]
 hyprctl [hyprpaper] [wallpaper] [DP-3, $tmp/app/banner-1920x1080.png, cover]
 hyprctl [hyprpaper] [wallpaper] [DP-4, $tmp/app/banner.png, contain]" "$(calls)"
 mv "$tmp/monitors-two.txt" "$tmp/monitors.txt"
+
+# While the updater keeps failing (for example a hyprpaper 0.8.5 that is refused with no
+# marker), failed.sh runs every 30 s. On 0.8.5 each wallpaper call is a fade, so failed.sh
+# sends the banner only to an output that does not show it yet (hyprctl hyprpaper
+# listactive). The first failure sends it to each output.
+: > "$tmp/listactive.txt"
+run_failed "hyprpaper" "$tmp/app/banner.png" "${hypr_env[@]}"
+check "failed.sh with hyprpaper: the first failure sends the banner" \
+    "hyprctl [monitors]
+hyprctl [hyprpaper] [listactive]
+hyprctl [hyprpaper] [wallpaper] [DP-1, $tmp/app/banner-1920x1080.png, cover]
+hyprctl [hyprpaper] [wallpaper] [HDMI-A-1, $tmp/app/banner-1920x1080.png, cover]" "$(calls)"
+printf 'DP-1: %s\nHDMI-A-1: %s\n' "$tmp/app/banner-1920x1080.png" "$tmp/app/banner-1920x1080.png" > "$tmp/listactive.txt"
+run_failed "hyprpaper" "$tmp/app/banner.png" "${hypr_env[@]}"
+check "failed.sh with hyprpaper: a second failure with the banner shown sends nothing" \
+    "0|hyprctl [monitors]
+hyprctl [hyprpaper] [listactive]" "$(cat "$tmp/code")|$(calls)"
+printf 'DP-1: %s\nHDMI-A-1: /home/u/wall.png\n' "$tmp/app/banner-1920x1080.png" > "$tmp/listactive.txt"
+run_failed "hyprpaper" "$tmp/app/banner.png" "${hypr_env[@]}"
+check "failed.sh with hyprpaper: an output without the banner still gets it" \
+    "hyprctl [monitors]
+hyprctl [hyprpaper] [listactive]
+hyprctl [hyprpaper] [wallpaper] [HDMI-A-1, $tmp/app/banner-1920x1080.png, cover]" "$(calls)"
+# hyprctl resolves the symbolic links of the path, so listactive shows the resolved path.
+ln -s "$tmp/app" "$tmp/applink"
+printf 'DP-1: %s\nHDMI-A-1: %s\n' "$(cd -P "$tmp/app" && pwd -P)/banner-1920x1080.png" \
+    "$(cd -P "$tmp/app" && pwd -P)/banner-1920x1080.png" > "$tmp/listactive.txt"
+run_failed "hyprpaper" "$tmp/applink/banner.png" "${hypr_env[@]}"
+check "failed.sh with hyprpaper: the resolved path counts as the banner" \
+    "hyprctl [monitors]
+hyprctl [hyprpaper] [listactive]" "$(calls)"
+# The small banner with "contain" (no banner of the monitor size) is checked the same way.
+printf 'DP-1: /b/banner.png\n' > "$tmp/listactive.txt"
+run_failed "hyprpaper" /b/banner.png "${hypr_env[@]}"
+check "failed.sh with hyprpaper: the small banner is not sent again" \
+    "hyprctl [monitors]
+hyprctl [hyprpaper] [listactive]
+hyprctl [hyprpaper] [wallpaper] [HDMI-A-1, /b/banner.png, contain]" "$(calls)"
+rm -f "$tmp/listactive.txt" "$tmp/applink"
 
 # The install writes the pairs of BACKEND_DISABLED (backends/index.js) next to the
 # banner. failed.sh does not use a pair that is turned off: hyprpaper on Hyprland would

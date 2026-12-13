@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Helper for install.sh: gjs -m updater/install-cli.js <command> [args]
-//   detect           -> {compositor, backend, covers}: covers are the programs that
-//                       can cover awww (swaybg, hyprpaper), with a warning on stderr
+//   detect [--allow-hyprpaper-fade]
+//                    -> {compositor, backend, covers, fade}: covers are the programs that
+//                       can cover awww (swaybg, hyprpaper), with a warning on stderr.
+//                       fade is true for a hyprpaper without the in-place fix (0.8.5).
+//                       Without the flag, detect refuses that hyprpaper.
 //   startline [<name>...]
 //                    -> the startLine result for this session (spec 5.8). The names
 //                       count as absent from the manager environment: an earlier
@@ -23,20 +26,21 @@
 //                    -> {cleared}: the second part of restore only, when nothing is saved
 //   disabled-pairs   -> the pairs of BACKEND_DISABLED, one "compositor/backend" in a
 //                       line (not JSON): install.sh writes them to APPDIR/disabled-pairs
-//                       for failed.sh
+//                       for failed.sh. No pair is turned off now: the output is empty.
 // Success: JSON on stdout (disabled-pairs: lines), exit 0. Failure: one line on stderr, exit 1.
 import GLib from 'gi://GLib';
 import System from 'system';
-import {BACKEND_DISABLED, coveringPrograms, coverWarnings, detectBackend} from '../backends/index.js';
+import {BACKEND_DISABLED, coveringPrograms, coverWarnings, detectBackend, resolveHyprpaper} from '../backends/index.js';
 import {detectCompositor, readMonitors, socketLive} from '../compositors/index.js';
 import {PIXEL_CAP} from '../core/layout.js';
 import {realRunner} from './command.js';
 import {ownTest} from './own-picture.js';
-import {processNames} from './processes.js';
+import {processIdentity, processNames} from './processes.js';
 import {startLine, startTarget} from './startline.js';
 
 const NAME = 'wayland-air-raid-map';
 const NO_COMPOSITOR = 'No supported compositor: HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK and NIRI_SOCKET are not set.';
+const ALLOW_FADE = '--allow-hyprpaper-fade';
 
 const TITLE = {hyprland: 'Hyprland', sway: 'Sway', niri: 'niri'};
 // The variables of the socket path of each compositor, in the order to check (as
@@ -121,21 +125,24 @@ async function startLineCommand({env, runner, readFile}, cmd = null, absent = []
     return startLine(input);
 }
 
-// Fills each output that shows a file in one of the folders with black. A backend
-// without clearOwn (hyprpaper) clears nothing.
-async function clearOwn(backend, runner, folders) {
+// Fills each output that shows a file in one of the folders with black: awww with
+// awww clear, hyprpaper with a black picture in XDG_RUNTIME_DIR (backends/hyprpaper.js).
+async function clearOwn(backend, runner, folders, env) {
     if (folders.length === 0 || typeof backend.clearOwn !== 'function') return [];
-    return backend.clearOwn(runner, ownTest(folders));
+    return backend.clearOwn(runner, ownTest(folders), env.XDG_RUNTIME_DIR ? {runtimeDir: env.XDG_RUNTIME_DIR} : {});
 }
 
 // argv: the arguments after the script name. Returns {status, stdout, stderr}.
 // readFile(path) returns the text, or null if the file does not exist.
 // live(path) is socketLive; tests give another one.
-export async function runCli(argv, {env, runner, procNames, readFile, live = socketLive}) {
+// hyprpaperPid is the pid of the running hyprpaper, or null; procDir is /proc or a test folder.
+export async function runCli(argv, {env, runner, procNames, readFile, live = socketLive, hyprpaperPid = null, procDir = '/proc'}) {
     try {
         const [command, ...args] = argv;
         switch (command) {
         case 'detect': {
+            const unknown = args.find(arg => arg !== ALLOW_FADE);
+            if (unknown !== undefined) throw new Error(`detect: unknown argument ${unknown}. Use ${ALLOW_FADE}.`);
             const compositor = requireCompositor(env);
             // A shell of an earlier session (tmux, ssh) can keep the variable of a
             // compositor that is gone. The install would import that dead socket into the
@@ -149,10 +156,19 @@ export async function runCli(argv, {env, runner, procNames, readFile, live = soc
             }
             if (!live(socket))
                 throw new Error(`the ${title} socket is not live; run ./install.sh from a terminal in the running session`);
-            const backend = detectBackend(compositor.name, procNames);
+            // The install checks hyprpaper with no cache (identity null): the check always
+            // runs. The runs of the updater keep their own cache. The pid lets the check
+            // see a hyprpaper that runs an old, replaced binary.
+            const backend = await resolveHyprpaper(detectBackend(compositor.name, procNames), {
+                runner,
+                allowFade: args.includes(ALLOW_FADE),
+                checkOptions: {identity: null, pid: hyprpaperPid, procDir},
+            });
             // swaybg or hyprpaper next to awww: a warning, and the install goes on.
             const warnings = coverWarnings(compositor.name, backend, procNames);
-            return {...ok({compositor: compositor.name, backend: backend.name, covers: coveringPrograms(backend, procNames)}),
+            return {...ok({compositor: compositor.name, backend: backend.name, covers: coveringPrograms(backend, procNames),
+                fade: backend.fade === true,
+                ...(backend.fade === true ? {detail: backend.fadeDetail} : {})}),
                 stderr: warnings.map(text => `${NAME}: warning: ${text}`).join('\n')};
         }
         case 'startline':
@@ -187,7 +203,7 @@ export async function runCli(argv, {env, runner, procNames, readFile, live = soc
             if (saved?.backend !== backend.name)
                 throw new Error(`The saved wallpaper is from ${saved?.backend}, but ${backend.name} runs. Start ${saved?.backend} and try again.`);
             const {restored, skipped} = await backend.restore(runner, saved);
-            const cleared = await clearOwn(backend, runner, args.slice(1));
+            const cleared = await clearOwn(backend, runner, args.slice(1), env);
             const missing = Object.entries(skipped ?? {});
             if (missing.length > 0) {
                 const done = restored?.length ? `restored ${restored.join(', ')}; ` : '';
@@ -200,7 +216,7 @@ export async function runCli(argv, {env, runner, procNames, readFile, live = soc
         case 'clear-own': {
             const compositor = requireCompositor(env);
             const backend = detectBackend(compositor.name, procNames);
-            return ok({cleared: await clearOwn(backend, runner, args)});
+            return ok({cleared: await clearOwn(backend, runner, args, env)});
         }
         case 'disabled-pairs':
             return {status: 0, stdout: [...BACKEND_DISABLED].map(pair => `${pair}\n`).join(''), stderr: ''};
@@ -229,7 +245,8 @@ function readFile(path) {
 if (System.programInvocationName.endsWith('install-cli.js')) {
     const loop = GLib.MainLoop.new(null, false);
     let status = 0;
-    runCli(System.programArgs, {env: environment(), runner: realRunner, procNames: processNames(), readFile}).then(result => {
+    runCli(System.programArgs, {env: environment(), runner: realRunner, procNames: processNames(), readFile,
+        hyprpaperPid: processIdentity('hyprpaper')?.pid ?? null}).then(result => {
         if (result.stdout) print(result.stdout.replace(/\n$/, ''));
         if (result.stderr) printerr(result.stderr);
         status = result.status;

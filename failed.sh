@@ -55,8 +55,10 @@ running() {
 
 # disabled <compositor/backend>: the install wrote the pairs of BACKEND_DISABLED
 # (backends/index.js) next to the banner, one in a line. A pair that is turned off is not
-# used: the updater refuses it, so a banner there would replace the wallpaper of the user
-# at each failed run.
+# used. No pair is turned off in this version. The updater can still refuse hyprpaper
+# (hyprpaper 0.8.5 without --allow-hyprpaper-fade) and fail at each run: the hyprpaper
+# part below sends the banner only to an output that does not show it yet, so that the
+# banner does not come again (a fade on 0.8.5) every 30 s.
 disabled() {
     [ -f "${banner%/*}/disabled-pairs" ] && grep -qxF "$1" "${banner%/*}/disabled-pairs"
 }
@@ -74,7 +76,9 @@ fi
 # hyprpaper has no fill color: "contain" fills the rest of the monitor with black. The
 # install draws banner-<W>x<H>.png next to the banner for each monitor size (physical
 # pixels after rotation), so show that file with "cover". A monitor without such a file
-# (added after the install) gets the small banner with "contain".
+# (added after the install) gets the small banner with "contain". An output that shows
+# that file already (hyprctl hyprpaper listactive, one "<output>: <path>" line for each
+# output) gets no new call: on hyprpaper 0.8.5 each call is a fade.
 if [ "$compositor" = hyprland ] && ! disabled hyprland/hyprpaper && running hyprpaper; then
     case $banner in
         *,*) fail "the banner path has a comma: $banner" 2 ;;
@@ -92,14 +96,21 @@ if [ "$compositor" = hyprland ] && ! disabled hyprland/hyprpaper && running hypr
         name != "" && /^[ \t]*transform: [0-9]+/ { transform = $2 + 0 }
         END { flush() }')
     dir=${banner%/*}
+    # A failed listactive shows nothing: each output gets the banner.
+    active=$(hyprctl hyprpaper listactive 2>/dev/null) || active=
+    # hyprctl resolves the symbolic links of the path, so listactive shows the resolved
+    # folder. The banner files themselves are not links.
+    real=$(cd -P "$dir" 2>/dev/null && pwd -P) || real=$dir
     errors=
     while read -r output size; do
         [ -n "$output" ] || continue
         if [ -f "$dir/banner-$size.png" ]; then
-            request="$output, $dir/banner-$size.png, cover"
+            file=$dir/banner-$size.png fit=cover
         else
-            request="$output, $banner, contain"
+            file=$banner fit=contain
         fi
+        printf '%s\n' "$active" | grep -qxF -e "$output: $file" -e "$output: $real/${file##*/}" && continue
+        request="$output, $file, $fit"
         message=$(hyprctl hyprpaper wallpaper "$request" 2>&1) ||
             errors="$errors $output: $(oneline "$message");"
     done <<SIZES

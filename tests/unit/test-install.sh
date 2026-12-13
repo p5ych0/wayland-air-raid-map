@@ -272,6 +272,35 @@ run_install --uninstall --add-start-line
 check 'two modes: status 2' 2 "$code"
 check_true 'options change nothing' test ! -e "$c/home/.local"
 
+# --- --allow-hyprpaper-fade ---
+FADE_LINE='hyprpaper 0.8.5 shows a short fade at each change of the map. The map changes only when the data changes. A hyprpaper after 0.8.5 ends the fade with no new install, after hyprpaper starts again (for example at the next login).'
+new_case fade-flag
+echo '{"compositor":"hyprland","backend":"hyprpaper","covers":[],"fade":true,"detail":"hyprpaper 0.8.5"}' > "$c/detect.json"
+echo '{"sizes":"1920x1080"}' > "$c/banner-sizes.json"
+run_install --allow-hyprpaper-fade
+check 'fade flag: status' 0 "$code"
+check 'fade flag: passed to detect' "gjs -m $root/updater/install-cli.js detect --allow-hyprpaper-fade" \
+    "$(grep ' detect' "$c/log")"
+check_true 'fade true: the marker is written' test -e "$app/allow-hyprpaper-fade"
+check 'fade true: the line is printed once' 1 "$(grep -cF "wayland-air-raid-map: $FADE_LINE" "$c/out")"
+echo '{"compositor":"hyprland","backend":"hyprpaper","covers":[],"fade":false}' > "$c/detect.json"
+: > "$c/log"
+run_install --allow-hyprpaper-fade
+check_true 'fade false with the flag: the marker is written' test -e "$app/allow-hyprpaper-fade"
+check 'fade false: no fade line' 0 "$(grep -c 'short fade' "$c/out")"
+: > "$c/log"
+run_install
+check 'no flag: detect has no flag' "gjs -m $root/updater/install-cli.js detect" "$(grep ' detect' "$c/log")"
+check_true 'no flag: a new install leaves no marker' test ! -e "$app/allow-hyprpaper-fade"
+run_install --allow-hyprpaper-fade --add-start-line
+check 'fade flag with --add-start-line: status' 0 "$code"
+run_install --uninstall --allow-hyprpaper-fade
+check 'fade flag with --uninstall: status' 0 "$code"
+check_true 'fade flag with --uninstall: the program is gone' test ! -e "$app"
+run_install --help
+check_true 'help lists the fade flag' grep -qF -- '  --allow-hyprpaper-fade  accept hyprpaper 0.8.5, which shows a short fade at' "$c/out"
+check_true 'help wraps the fade flag line' grep -qxF -- '                          each change of the map' "$c/out"
+
 # --- swaybg ---
 new_case swaybg-sway
 rm "$c/detect.json"
@@ -393,7 +422,7 @@ check 'install: status' 0 "$code"
 check 'install copies only runtime files, and draws the small banner' \
     'LICENSE backends banner.png compositors core disabled-pairs failed.sh start updater' \
     "$(cd "$app" && echo *)"
-check 'install writes the turned-off pairs for failed.sh' 'hyprland/hyprpaper' "$(cat "$app/disabled-pairs" 2>&1)"
+check 'install writes the turned-off pairs for failed.sh: none in this version' '' "$(cat "$app/disabled-pairs" 2>&1)"
 check 'install on Sway: no monitor sizes, no full-size banners' \
     "gjs -m $app.new/updater/banner.js $app.new/banner.png" \
     "$(grep -e 'banner-sizes' -e 'banner.js' "$c/log")"
@@ -547,6 +576,29 @@ check 'a failed timer start leaves no unit copies' '' "$(find "$state" "$units" 
 check_true 'a failed timer start: message' grep -qxF 'The install failed. The previous install is back.' "$c/err"
 check_true 'a failed timer start: the wait message' \
     grep -qxF 'Restoring the previous install; please wait (Ctrl-C is ignored until this ends).' "$c/err"
+
+# The fade marker is part of the program folder: a failed reinstall puts back the old
+# folder with its marker, and an old folder without the marker stays without it.
+new_case failed-reinstall-marker
+run_install --allow-hyprpaper-fade
+: > "$app/marker"
+: > "$c/start.fail"
+: > "$c/timer.active"
+run_install
+check_true 'a failed reinstall without the flag: status not 0' test "$code" -ne 0
+check_true 'a failed reinstall puts back the old program' test -e "$app/marker"
+check_true 'a failed reinstall puts back the fade marker' test -e "$app/allow-hyprpaper-fade"
+rm -f "$c/start.fail" "$c/timer.active"
+run_install
+check_true 'a new install without the flag: no fade marker' test ! -e "$app/allow-hyprpaper-fade"
+: > "$app/marker"
+: > "$c/start.fail"
+: > "$c/timer.active"
+run_install --allow-hyprpaper-fade
+check_true 'a failed reinstall with the flag: status not 0' test "$code" -ne 0
+check_true 'a failed reinstall with the flag puts back the old program' test -e "$app/marker"
+check_true 'a failed reinstall with the flag: the old program stays without the marker' \
+    test ! -e "$app/allow-hyprpaper-fade"
 
 # SIGTERM right after the timer starts, before the install is complete: the recovery
 # stops the units first, then deletes them. Nothing stays active.

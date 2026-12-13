@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {test, run, assertDeepEqual, assertEqual} from '../lib/assert.js';
 import {fakeRunner} from '../lib/fake-runner.js';
 import {startLine} from '../../updater/startline.js';
 import {runCli} from '../../updater/install-cli.js';
+import {canonicalPath} from '../../updater/paths.js';
+import {removeTree} from '../lib/files.js';
 
 const HOME = '/home/u';
 const CMD = `${HOME}/.local/share/wayland-air-raid-map/start`;
@@ -131,19 +134,76 @@ const opts = (env, table, extra = {}) => ({env, runner: fakeRunner(table), procN
 test('cli detect', async () => {
     const r = await runCli(['detect'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon'])}));
     assertEqual(r.status, 0);
-    assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww', covers: []});
+    assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww', covers: [], fade: false});
     assertEqual(r.stderr, '');
 });
 test('cli detect: swaybg or hyprpaper next to awww is a warning, not a failure', async () => {
     const r = await runCli(['detect'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon', 'swaybg'])}));
     assertEqual(r.status, 0);
-    assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww', covers: ['swaybg']});
+    assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww', covers: ['swaybg'], fade: false});
     assertEqual(/^wayland-air-raid-map: warning: swaybg runs too: /.test(r.stderr), true, r.stderr);
 });
 test('cli disabled-pairs gives BACKEND_DISABLED for failed.sh', async () => {
     const r = await runCli(['disabled-pairs'], opts({}, []));
     assertEqual(r.status, 0);
-    assertEqual(r.stdout, 'hyprland/hyprpaper\n');
+    assertEqual(r.stdout, '');
+});
+// hyprpaper 0.8.5 shows a fade at each change of the map. detect refuses it, unless
+// the install gives --allow-hyprpaper-fade.
+const HYPRLAND_ENV = {HYPRLAND_INSTANCE_SIGNATURE: 'sig', XDG_RUNTIME_DIR: '/run/user/1'};
+const HYPRPAPER_085 = [[/^hyprpaper --version$/, {stdout: 'hyprpaper v0.8.5\n'}], [/^pacman -Q hyprpaper-git$/, {status: 1}]];
+const HYPRPAPER_GIT = [[/^hyprpaper --version$/, {stdout: 'hyprpaper v0.8.5\n'}],
+    [/^pacman -Q hyprpaper-git$/, {stdout: 'hyprpaper-git 0.8.5.r6.gc642b41-1\n'}]];
+const REFUSAL = 'hyprpaper 0.8.5 shows a short fade at each change of the map. Choose one: install hyprpaper-git ' +
+    'from the AUR, or wait for a hyprpaper release after 0.8.5; run ./install.sh --allow-hyprpaper-fade to accept ' +
+    'the fade; or use awww (start awww-daemon). See the README.';
+test('cli detect refuses hyprpaper 0.8.5 without --allow-hyprpaper-fade', async () => {
+    const r = await runCli(['detect'], opts(HYPRLAND_ENV, HYPRPAPER_085, {procNames: new Set(['hyprpaper'])}));
+    assertDeepEqual(r, {status: 1, stdout: '', stderr: `wayland-air-raid-map: ${REFUSAL}`});
+});
+test('cli detect accepts hyprpaper 0.8.5 with --allow-hyprpaper-fade', async () => {
+    const r = await runCli(['detect', '--allow-hyprpaper-fade'],
+        opts(HYPRLAND_ENV, HYPRPAPER_085, {procNames: new Set(['hyprpaper'])}));
+    assertEqual(r.status, 0, r.stderr);
+    assertDeepEqual(out(r), {compositor: 'hyprland', backend: 'hyprpaper', covers: [], fade: true, detail: 'hyprpaper 0.8.5'});
+});
+test('cli detect accepts hyprpaper-git 0.8.5.r6 with no fade', async () => {
+    for (const args of [['detect'], ['detect', '--allow-hyprpaper-fade']]) {
+        const r = await runCli(args, opts(HYPRLAND_ENV, HYPRPAPER_GIT, {procNames: new Set(['hyprpaper'])}));
+        assertEqual(r.status, 0, r.stderr);
+        assertDeepEqual(out(r), {compositor: 'hyprland', backend: 'hyprpaper', covers: [], fade: false});
+    }
+});
+// hyprpaper-git is installed, but the running hyprpaper is the old binary (the exe link
+// ends in " (deleted)"). detect gives the pid to the check.
+test('cli detect refuses a running hyprpaper whose binary was replaced', async () => {
+    const procDir = GLib.dir_make_tmp('proc-XXXXXX');
+    GLib.mkdir_with_parents(`${procDir}/42`, 0o755);
+    Gio.File.new_for_path(`${procDir}/42/exe`).make_symbolic_link('/usr/bin/hyprpaper (deleted)', null);
+    const r = await runCli(['detect'], opts(HYPRLAND_ENV, HYPRPAPER_GIT,
+        {procNames: new Set(['hyprpaper']), hyprpaperPid: 42, procDir}));
+    assertEqual(r.status, 1);
+    assertEqual(r.stderr.startsWith('wayland-air-raid-map: hyprpaper (updated, not restarted) shows a short fade'), true, r.stderr);
+});
+test('cli detect refuses an unknown argument', async () => {
+    const r = await runCli(['detect', '--nope'], opts(HYPRLAND_ENV, HYPRPAPER_GIT, {procNames: new Set(['hyprpaper'])}));
+    assertEqual(r.status, 1);
+    assertEqual(r.stderr, 'wayland-air-raid-map: detect: unknown argument --nope. Use --allow-hyprpaper-fade.');
+});
+// The uninstall must put the wallpaper back also when the hyprpaper has no fix.
+test('restore works on hyprpaper 0.8.5 without the marker', async () => {
+    const shown = canonicalPath('/etc/hostname');
+    const runner = fakeRunner([...HYPRPAPER_085, [/^hyprctl hyprpaper wallpaper/, {}],
+        [/^hyprctl hyprpaper listactive$/, {stdout: `eDP-1: ${shown}\n`}]]);
+    const options = {env: HYPRLAND_ENV, runner, procNames: new Set(['hyprpaper']),
+        readFile: () => '{"backend":"hyprpaper","outputs":{"eDP-1":"/etc/hostname"}}'};
+    const restored = await runCli(['restore', '/f.json', '/run/user/1/wayland-air-raid-map'], options);
+    assertEqual(restored.status, 0, restored.stderr);
+    assertDeepEqual(out(restored), {restored: ['eDP-1'], cleared: []});
+    const cleared = await runCli(['clear-own', '/run/user/1/wayland-air-raid-map'], options);
+    assertEqual(cleared.status, 0, cleared.stderr);
+    assertDeepEqual(out(cleared), {cleared: []});
+    assertEqual(runner.calls.some(c => c[0] === 'hyprpaper' || c[0] === 'pacman'), false, 'no version command');
 });
 // A shell of an earlier session (tmux, ssh) keeps the variable of a compositor that is
 // gone. The install would import the dead socket into the manager; detect fails instead.
@@ -287,6 +347,50 @@ test('cli clear-own clears the outputs that show the map', async () => {
     assertDeepEqual(out(r), {cleared: ['A']});
     assertDeepEqual(runner.calls.at(-1), ['awww', 'clear', '-o', 'A', '000000']);
 });
+// hyprpaper has no color: the outputs that still show the map get a black picture in
+// XDG_RUNTIME_DIR, outside the folders that the uninstall deletes.
+function hyprpaperDaemon(initial) {
+    const state = new Map(Object.entries(initial));
+    return fakeRunner([
+        [/^hyprctl hyprpaper wallpaper /, argv => {
+            const [output, path] = argv[3].split(', ');
+            state.set(output, canonicalPath(path));
+            return {};
+        }],
+        [/^hyprctl hyprpaper listactive$/, () => ({stdout: [...state].map(([o, p]) => `${o}: ${p}\n`).join('')})],
+    ]);
+}
+async function withRuntimeDir(body) {
+    const tmp = GLib.dir_make_tmp('startline-test-XXXXXX');
+    try {
+        await body(canonicalPath(tmp));
+    } finally {
+        removeTree(tmp);
+    }
+}
+test('cli restore with hyprpaper clears the outputs that show the map and have no saved wallpaper', () =>
+    withRuntimeDir(async run => {
+        const map = `${run}/wayland-air-raid-map/picture-a.png`;
+        const runner = hyprpaperDaemon({'eDP-1': map, 'DP-2': map});
+        const r = await runCli(['restore', '/f.json', `${run}/wayland-air-raid-map`, '/app'],
+            {env: {...HYPRLAND_ENV, XDG_RUNTIME_DIR: run}, runner, procNames: new Set(['hyprpaper']),
+                readFile: () => '{"backend":"hyprpaper","outputs":{"eDP-1":"/etc/hostname"}}'});
+        assertEqual(r.status, 0, r.stderr);
+        assertDeepEqual(out(r), {restored: ['eDP-1'], cleared: ['DP-2']});
+        assertDeepEqual(runner.calls.filter(c => c[2] === 'wallpaper').map(c => c[3]),
+            ['eDP-1, /etc/hostname, cover', `DP-2, ${run}/wayland-air-raid-map-cleared.png, cover`]);
+        assertEqual(GLib.file_test(`${run}/wayland-air-raid-map-cleared.png`, GLib.FileTest.EXISTS), true);
+    }));
+test('cli clear-own with hyprpaper shows black on the outputs that show the map', () =>
+    withRuntimeDir(async run => {
+        const runner = hyprpaperDaemon({A: `${run}/wayland-air-raid-map/picture-a.png`, B: '/etc/hostname'});
+        const r = await runCli(['clear-own', `${run}/wayland-air-raid-map`],
+            {env: {...HYPRLAND_ENV, XDG_RUNTIME_DIR: run}, runner, procNames: new Set(['hyprpaper']), readFile: () => null});
+        assertEqual(r.status, 0, r.stderr);
+        assertDeepEqual(out(r), {cleared: ['A']});
+        assertDeepEqual(runner.calls.filter(c => c[2] === 'wallpaper').map(c => c[3]),
+            [`A, ${run}/wayland-air-raid-map-cleared.png, cover`]);
+    }));
 test('cli clear-own fails with one line when no wallpaper program runs', async () => {
     const r = await runCli(['clear-own', '/x'], opts({SWAYSOCK: '/s'}, []));
     assertEqual(r.status, 1);

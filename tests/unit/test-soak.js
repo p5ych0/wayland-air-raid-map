@@ -61,6 +61,7 @@ else
     echo "container $container" > "$WAYLAND_TEST_MACHINE_FILE"
 fi
 echo "$WAYLAND_TEST_SOAK_ROLE $WAYLAND_TEST_SOAK_SECONDS $WAYLAND_TEST_SOAK_PERIOD" > "$out/args"
+echo "\${WAYLAND_TEST_SOAK_LABEL_MODE-unset}" > "$out/label"
 printf '# epoch\\telapsed_s\\n' > "$out/samples.tsv"
 # An updater: three runs, with two picture changes.
 if [ "$WAYLAND_TEST_SOAK_ROLE" = updater ]; then
@@ -110,7 +111,8 @@ esac
 // Runs soak.sh <seconds> <roles> with the behaviors. signalAfter: send SIGTERM to soak.sh
 // after that many seconds. Returns the exit status, soak.log, the files of the soak folder
 // and the fake records.
-function soakWith(behaviors, {env = {}, signalAfter = null} = {}) {
+// noNames: soak.sh gets no role names (the default roles).
+function soakWith(behaviors, {env = {}, signalAfter = null, noNames = false} = {}) {
     const dir = GLib.dir_make_tmp('air-raid-soak-XXXXXX');
     try {
         const fake = `${dir}/fake`;
@@ -129,9 +131,10 @@ function soakWith(behaviors, {env = {}, signalAfter = null} = {}) {
         for (const [name, value] of Object.entries(settings)) launcher.setenv(name, value, true);
         launcher.unsetenv('SOAK_SELF_COPY');
         const roles = Object.keys(behaviors);
+        const names = noNames ? '' : roles.join(' ');
         const script = signalAfter === null
-            ? `exec bash "${SOAK}" 5 ${roles.join(' ')}`
-            : `bash "${SOAK}" 5 ${roles.join(' ')} & soak=$!; sleep ${signalAfter}; kill -TERM $soak; wait $soak`;
+            ? `exec bash "${SOAK}" 5 ${names}`
+            : `bash "${SOAK}" 5 ${names} & soak=$!; sleep ${signalAfter}; kill -TERM $soak; wait $soak`;
         const process = launcher.spawnv(['timeout', `${LIMIT_S}`, 'bash', '-c', script]);
         const [, output] = process.communicate_utf8(null, null);
         const soakDir = `${dir}/out/soak-latest`;
@@ -147,8 +150,8 @@ function soakWith(behaviors, {env = {}, signalAfter = null} = {}) {
             hostLoad: lines(read(`${soakDir}/host-load.tsv`)),
             // Read now: the folder goes in the finally block.
             files: Object.fromEntries(['hyprland-updater/samples.tsv', 'hyprland-updater/sampler.log', 'sway-control/args',
-                'niri-updater/args',
-                'sway-control/target', 'hyprland-control/target']
+                'niri-updater/args', 'hyprpaper-control/args', 'hyprpaper-updater/label', 'sway-updater/label',
+                'sway-control/target', 'hyprland-control/target', 'hyprpaper-control/target']
                 .map(name => [name, read(`${soakDir}/${name}`)])),
             disks: [], qemu: [],
         };
@@ -262,6 +265,48 @@ test('the hyprpaper control runs at most the soak time, every 30 s', () => {
     const r = soakWith({'hyprpaper-control': 'ok'}, {env: {SOAK_HYPRPAPER_SECONDS: '7200'}});
     assertTrue(/^role hyprpaper-control hyprland hyprpaper control 5 30$/m.test(r.info), `info.txt:\n${r.info}`);
     assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+});
+
+test('hyprpaper-updater and hyprpaper-control are a pair of the soak time, with the target of the updater', () => {
+    // The control alone would run 3 s; in the pair it runs the soak time.
+    const r = soakWith({'hyprpaper-updater': 'ok', 'hyprpaper-control': 'ok'}, {env: {SOAK_HYPRPAPER_SECONDS: '3'}});
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertTrue(/^role hyprpaper-updater hyprland hyprpaper updater 5 60$/m.test(r.info), `info.txt:\n${r.info}`);
+    assertTrue(/^role hyprpaper-control hyprland hyprpaper control 5 60$/m.test(r.info), `info.txt:\n${r.info}`);
+    assertEqual((r.files['hyprpaper-control/args'] ?? '').trim(), 'control 5 60', 'the role variables of run.sh');
+    assertEqual((r.files['hyprpaper-control/target'] ?? '').trim(), '2', 'the target of the hyprpaper control');
+});
+
+test('SOAK_LABEL_MODE goes to the machines as WAYLAND_TEST_SOAK_LABEL_MODE, and info.txt records it', () => {
+    const r = soakWith({'hyprpaper-updater': 'ok', 'hyprpaper-control': 'ok'}, {env: {SOAK_LABEL_MODE: 'updated'}});
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertEqual((r.files['hyprpaper-updater/label'] ?? '').trim(), 'updated', 'the label mode of the updater machine');
+    assertTrue(/^SOAK_LABEL_MODE=updated$/m.test(r.info), `info.txt:\n${r.info}`);
+    const plain = soakWith({'sway-updater': 'ok'});
+    assertEqual((plain.files['sway-updater/label'] ?? '').trim(), '', 'no label mode: the default of the backend');
+    assertTrue(/^SOAK_LABEL_MODE=$/m.test(plain.info), `info.txt:\n${plain.info}`);
+});
+
+test('soak.sh refuses an unknown SOAK_LABEL_MODE', () => {
+    const r = soakWith({'sway-updater': 'ok'}, {env: {SOAK_LABEL_MODE: 'sometimes'}});
+    assertEqual(r.status, 2, `exit status; output:\n${r.output}`);
+    assertTrue(r.output.includes('SOAK_LABEL_MODE must be empty, updated or unchanged'), r.output);
+});
+
+test('the hyprpaper control alone is information only: SOAK_HYPRPAPER_SECONDS, every 30 s, with no target', () => {
+    const r = soakWith({'hyprpaper-control': 'ok'}, {env: {SOAK_HYPRPAPER_SECONDS: '3'}});
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertTrue(/^role hyprpaper-control hyprland hyprpaper control 3 30$/m.test(r.info), `info.txt:\n${r.info}`);
+    assertEqual(r.files['hyprpaper-control/target'], null, 'no target');
+});
+
+test('the default roles are the soak of v0.1.0: not hyprpaper-updater and not niri-updater', () => {
+    const r = soakWith({'sway-updater': 'ok', 'sway-control': 'ok', 'hyprland-updater': 'ok', 'hyprland-control': 'ok',
+        'hyprpaper-control': 'ok'}, {noNames: true});
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    const names = lines(r.info).filter(line => line.startsWith('role ')).map(line => line.split(' ')[1]);
+    assertEqual(names.join(' '), 'sway-updater sway-control hyprland-updater hyprland-control hyprpaper-control', 'the roles');
+    assertTrue(/^role hyprpaper-control hyprland hyprpaper control 5 30$/m.test(r.info), `info.txt:\n${r.info}`);
 });
 
 test('the niri role is an updater-only role of 1 hour at most, with the updater sampler', () => {

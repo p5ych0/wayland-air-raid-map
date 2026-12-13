@@ -30,6 +30,8 @@ The versions: Sway 1.12, Hyprland 0.57.2, niri 26.04, awww 0.12.1, hyprpaper 0.8
 | Hyprland and hyprpaper | 0 of 100 pass | `hyprctl hyprpaper wallpaper "OUT, FILE, cover"`, a new file name at each update | `updated` | turned off (`BACKEND_DISABLED`) |
 
 The delay is the time from the write of the picture file to the first sample of the new color.
+The hyprpaper row is the result of 2026-12-12 with hyprpaper 0.8.5.
+The pair is on since 2026-12-13: see "hyprpaper with the in-place fix (2026-12-13)".
 
 The label mode `updated` is mode A of the GNOME spec: the time label changes at each run.
 Spec 5.6 says that a backend that fails the gate of check 5 (spec 7.4) uses mode B (`unchanged`).
@@ -71,6 +73,54 @@ The code of the backend stays, with its unit tests, for a later hyprpaper that c
 The README must state the limit (plan Task 14).
 
 To test the pair again, remove it from `BACKEND_DISABLED` in the working tree, and run `tests/wayland/run.sh hyprland hyprpaper`.
+
+## hyprpaper with the in-place fix (2026-12-13)
+
+Upstream commit `c642b41` of hyprpaper (6 commits after v0.8.5, "ui: update wallpapers directly via the element") keeps the surface at a change.
+It gives the new path to the image element of the surface, and does not make a new surface.
+No hyprpaper release has this commit yet. The AUR package `hyprpaper-git` builds it.
+The build still prints `hyprpaper v0.8.5`, so the updater finds the fix with `pacman -Q hyprpaper-git` (`backends/hyprpaper-check.js`).
+
+The test VM builds the package `hyprpaper-git 0.8.5.r6.gc642b41-1` (`WAYLAND_TEST_HYPRPAPER=git`, see `2026-12-12-test-environment.md`).
+The versions: Hyprland 0.57.2, hyprpaper 0.8.5 (Arch package), hyprtoolkit 0.8.0, hyprutils 0.14.5, hyprlang 0.6.8, gjs 1.90.2, systemd 262, Mesa 26.3.1.
+The flicker scenario forces its updates in label mode `updated`, as for the other pairs.
+
+| hyprpaper | Flicker rule | Flicker result | Label mode of the program | Status |
+|---|---|---|---|---|
+| `c642b41` (from git), run 1 | the rule of spec 5.6 (no wrong sample) | 85 of 100 pass (delay mean 300 ms, max 589 ms). Each of the 15 other updates has one (0,0,0) sample. With the rule `one-black` (the samples judged again), 100 of 100 pass. | `unchanged` | supported |
+| `c642b41` (from git), run 2 | `one-black`: at most one (0,0,0) sample, no other wrong sample | 100 of 100 pass (delay mean 96 ms, max 181 ms). No update has a (0,0,0) sample. | `unchanged` | supported |
+| 0.8.5 (Arch package), fade mode | info only: no (0,0,0) sample | 100 of 100 updates have 6 to 11 fade samples (mean 7.9). No update has a (0,0,0) sample. Delay mean 474 ms, max 563 ms. | `unchanged` | supported with `--allow-hyprpaper-fade` |
+
+The results:
+
+- **hyprpaper from git, run 1.** The 15 failed updates are 6, 8, 10, 13, 14, 23, 27, 46, 50, 51, 74, 76, 77, 91 and 92.
+  Each has exactly one (0,0,0) sample between the two pictures, 159 to 378 ms after the write of the picture.
+  There is no fade, no Hyprland background (17,17,17), and no sample of the old picture after the new one.
+  (0,0,0) is the black background rectangle of hyprpaper (`0xFF000000` in `UI.cpp`): for one frame, the image element shows no image.
+  The comment of `c642b41` says that hyprtoolkit keeps the old texture until the new one is ready. In this VM, that is not always true.
+- **hyprpaper from git, run 2.** All 139 checks of the run pass. No update has a (0,0,0) sample, and the delay is shorter.
+  Run 1 was the first run after the provisioning of the VM, and its sampler took fewer samples (31 for each update, against 41 in run 2).
+  The cause of the difference between the runs is not known. The black frame can come in some updates, and the rule `one-black` allows it.
+- **The black-frame rate is a lower bound.** The sampler sees about one frame in 50 to 110 ms, and a black frame lasts one frame (about 17 ms at 60 Hz). So the sampler misses most black frames.
+- **hyprpaper 0.8.5 in fade mode.** All 139 checks pass. Each update shows a fade of about 8 samples (about 450 ms) from the old picture to the new one.
+  Example (update 2, yellow to red): (108,82,35), (131,75,49), (153,73,59), (165,71,64), (175,71,70), (181,70,73), (188,70,76), (192,71,78).
+  No sample is (0,0,0).
+  Update 1 also has 16 samples of the old color after the new one: the fade of the setup run was still running when update 1 started. This comes from the test, not from hyprpaper.
+- **The refusal.** With hyprpaper 0.8.5 and no flag, `install.sh` exits 1 with "hyprpaper 0.8.5 shows a short fade at each change of the map. Choose one: ...", and installs nothing (`WAYLAND_TEST_EXPECT_REFUSAL=1`).
+- **No change for awww.** Hyprland and awww: flicker 100 of 100 pass (delay mean 109 ms, max 135 ms). Sway and awww: all 149 checks pass, flicker 100 of 100 (delay mean 97 ms, max 120 ms).
+- The measurements are from the test VM, where virgl draws with the GL of the host. They are not measured on a real GPU.
+
+Decision (owner, 2026-12-13): `hyprland/hyprpaper` is on (`BACKEND_DISABLED` is empty).
+The owner judged the rare black frame of the fixed hyprpaper minor, and chose to support it with fewer changes:
+
+- A hyprpaper with the fix needs no flag. It uses label mode `unchanged`: the picture changes only when the data changes, so the black frame comes rarely.
+- hyprpaper 0.8.5 needs `./install.sh --allow-hyprpaper-fade`, and also uses label mode `unchanged`. Without the flag, the install refuses it.
+- The flicker gate of the fixed hyprpaper is the rule `one-black` (`WAYLAND_TEST_FLICKER_RULE=one-black`): the new picture within 2 seconds, no Hyprland background and no blend of the two pictures, and at most one (0,0,0) sample in each update. The scenario prints the number of updates with that sample.
+  The pairs with awww keep the rule of spec 5.6.
+- A draft bug report for hyprpaper goes to the owner. The README states the rare black frame.
+
+The earlier text ("To test the pair again, remove it from `BACKEND_DISABLED`", and the refusal of the whole pair) is the history of 2026-12-12.
+To test the pair now: `WAYLAND_TEST_HYPRPAPER=git WAYLAND_TEST_FLICKER_RULE=one-black tests/wayland/run.sh hyprland hyprpaper`, and `WAYLAND_TEST_INSTALL_ARGS=--allow-hyprpaper-fade WAYLAND_TEST_FLICKER_INFO=1 tests/wayland/run.sh hyprland hyprpaper` for 0.8.5.
 
 ## The failure banner of hyprpaper
 
@@ -116,6 +166,8 @@ The install goes on, and prints the steps to stop the program and remove its sta
 Each run prints the same warning in the journal; the run does not fail.
 
 ## Consequences
+
+These are the consequences of 2026-12-12. Since 2026-12-13, hyprpaper on Hyprland is supported: see "hyprpaper with the in-place fix (2026-12-13)".
 
 - All supported pairs use awww with no transition and with one stable file name.
 - hyprpaper users get a refusal at install, with the README as the reference.
