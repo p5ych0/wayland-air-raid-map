@@ -8,7 +8,9 @@
 # - updater: the real install.sh, as the test user. The real timer then runs the updater
 #   every 30 s against NEPTUN: the scenario removes the fixture override
 #   AIR_RAID_MAP_API_BASE from the user manager before the install. The label mode is
-#   the default of the backend.
+#   the default of the backend. The backend can be awww or hyprpaper; for hyprpaper from
+#   git, set WAYLAND_TEST_HYPRPAPER=git (session-hyprland.sh). The install gets the
+#   arguments of WAYLAND_TEST_INSTALL_ARGS.
 # - control: the same session without the updater. tests/leak/soak-sampler.sh sets a
 #   picture with the wallpaper program alone: two 1920x1080 pictures of
 #   tests/render-fixtures.js in turn, with the same arguments as the backend (awww: one
@@ -31,8 +33,6 @@ soak_valid() {
     case $soak_role in updater | control) ;; *) echo "#   WAYLAND_TEST_SOAK_ROLE must be updater or control"; return 1 ;; esac
     [[ $soak_seconds =~ ^[1-9][0-9]*$ ]] || { echo "#   WAYLAND_TEST_SOAK_SECONDS must be a number of seconds"; return 1; }
     [[ $soak_period =~ ^[1-9][0-9]*$ ]] || { echo "#   WAYLAND_TEST_SOAK_PERIOD must be a number of seconds"; return 1; }
-    [ "$soak_role" = control ] || [ "$BACKEND" = awww ] ||
-        { echo "#   the updater role needs awww (hyprpaper is turned off)"; return 1; }
 }
 
 soak_info() {
@@ -53,7 +53,7 @@ soak_neptun() {
 }
 
 soak_install() {
-    in_session env -u AIR_RAID_MAP_API_BASE /repo/install.sh > "$OUT/install.stdout" 2> "$OUT/install.stderr" || {
+    in_session env -u AIR_RAID_MAP_API_BASE /repo/install.sh "${INSTALL_ARGS[@]}" > "$OUT/install.stdout" 2> "$OUT/install.stderr" || {
         sed 's/^/#   /' "$OUT/install.stdout" "$OUT/install.stderr"
         return 1
     }

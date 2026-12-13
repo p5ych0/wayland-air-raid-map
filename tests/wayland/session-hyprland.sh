@@ -18,6 +18,12 @@
 # wallpaper program, and the extra lines.
 # WAYLAND_TEST_HYPRLAND_LUA: more Lua lines for the config, for a diagnosis (for example
 # 'hl.config({ animations = { enabled = false } })'). The release runs do not set it.
+# WAYLAND_TEST_HYPRPAPER: the hyprpaper of the session.
+#   (empty)  the hyprpaper package of Arch (0.8.5 on 2026-12-13): no in-place fix.
+#   git      the package hyprpaper-git that vm-provision.sh built (the in-place fix). It
+#            takes the place of the hyprpaper package before the login. The disk of the
+#            run is deleted after the run, so the next run has the package again.
+#            hyprpaper-build.txt in $OUT has the commit and the versions.
 # Usage: session-hyprland.sh <backend> <scenario ...>
 # shellcheck disable=SC2034,SC2329
 # shellcheck source=session-lib.sh
@@ -37,7 +43,27 @@ START_FILE='~/.config/hypr/hyprland.lua'
 START_LINE="hl.on(\"hyprland.start\", function() hl.exec_cmd(\"$START_COMMAND\") end)"
 HYPR_SOCKET=
 
+# Puts hyprpaper-git in the place of the hyprpaper package (WAYLAND_TEST_HYPRPAPER=git).
+hyprpaper_git() {
+    local build=/srv/hyprpaper-git
+    pacman -Q hyprpaper-git > /dev/null 2>&1 ||
+        { pacman -Rdd --noconfirm hyprpaper && pacman -U --noconfirm "$build"/hyprpaper-git-*.pkg.tar.zst; } > "$OUT/hyprpaper-install.log" 2>&1 ||
+        { sed 's/^/#   /' "$OUT/hyprpaper-install.log" >&2; return 1; }
+    {
+        echo "commit $(cat "$build/commit")"
+        pacman -Q hyprpaper-git
+        echo "$(command -v hyprpaper): $(hyprpaper --version 2>&1 | head -n 1)"
+    } > "$OUT/hyprpaper-build.txt" || return 1
+    cp "$build/build.log" "$OUT/hyprpaper-build.log"
+    sed 's/^/# hyprpaper from git: /' "$OUT/hyprpaper-build.txt"
+}
+
 compositor_setup() {
+    case ${WAYLAND_TEST_HYPRPAPER:-} in
+        '') ;;
+        git) hyprpaper_git || return 1 ;;
+        *) echo "# WAYLAND_TEST_HYPRPAPER must be empty or git" >&2; return 1 ;;
+    esac
     as_user_bare mkdir -p "$TEST_HOME/.config/hypr"
     # hyprpaper 0.8: no splash text on the wallpaper; IPC on (hyprctl hyprpaper).
     as_user_bare sh -c 'printf "%s\n" "splash = false" "ipc = true" > "$HOME/.config/hypr/hyprpaper.conf"'

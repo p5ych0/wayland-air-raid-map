@@ -12,6 +12,12 @@
 # the timer starts 3 runs and they exit 0 (systemd properties and journalctl --user -u
 # wayland-air-raid-map); the wallpaper program shows the picture of the last run on
 # OUTPUT1; the screenshot (grim -o OUTPUT1) shows that picture (compare.js).
+# The install gets the arguments of WAYLAND_TEST_INSTALL_ARGS (session-lib.sh).
+# WAYLAND_TEST_EXPECT_REFUSAL=1: the wallpaper program is a hyprpaper without the in-place
+# fix (0.8.5), and WAYLAND_TEST_INSTALL_ARGS has no --allow-hyprpaper-fade. The checks are
+# then: install.sh exits 1, it shows the refusal "<hyprpaper> shows a short fade at each
+# change of the map. Choose one: ..." with --allow-hyprpaper-fade, and nothing is
+# installed.
 # Files: install.stdout, install.stderr, install-picture.png, install-shot.png,
 # install-journal.txt.
 
@@ -40,7 +46,20 @@ install_manager_has() {
 }
 
 install_run() {
-    in_session /repo/install.sh > "$OUT/install.stdout" 2> "$OUT/install.stderr"
+    in_session /repo/install.sh "${INSTALL_ARGS[@]}" > "$OUT/install.stdout" 2> "$OUT/install.stderr"
+}
+
+install_refused() {
+    local code=0
+    install_run || code=$?
+    echo "#   install.sh exit status: $code"
+    [ "$code" = 1 ]
+}
+
+# The refusal of resolveHyprpaper (backends/index.js), on stderr.
+install_refusal_text() {
+    grep -qE '^wayland-air-raid-map: hyprpaper .* shows a short fade at each change of the map\. Choose one: ' "$OUT/install.stderr" &&
+        grep -qF -- 'run ./install.sh --allow-hyprpaper-fade to accept the fade' "$OUT/install.stderr"
 }
 
 install_three_runs() {
@@ -83,6 +102,13 @@ if [ "$SESSION_HAS_TARGET" = 1 ]; then
 else
     check "graphical-session.target is not active (a session without the target)" \
         test "$(user_systemctl is-active graphical-session.target)" != active
+fi
+if [ "${WAYLAND_TEST_EXPECT_REFUSAL:-}" = 1 ]; then
+    check "install.sh exits 1 (hyprpaper without the in-place fix, no --allow-hyprpaper-fade)" install_refused
+    sed 's/^/#   install: /' "$OUT/install.stdout" "$OUT/install.stderr"
+    check "install.sh shows the fade refusal with --allow-hyprpaper-fade" install_refusal_text
+    check "the program is not installed after the refusal" test ! -e "$UNITDIR/$TIMER"
+    return 0
 fi
 check "install.sh exits 0" install_run
 sed 's/^/#   install: /' "$OUT/install.stdout" "$OUT/install.stderr"

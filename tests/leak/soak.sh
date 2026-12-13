@@ -65,6 +65,9 @@
 #   watcher-status  "ok", or "fail" if the watcher wrote a FAIL line; written before done.
 #   done            all samplers ended, and the machines are stopped.
 # Exit status 0 if every role ran to the end of its sampler.
+# The WAYLAND_TEST_* variables of the caller go to run.sh and into each machine, for
+# example WAYLAND_TEST_HYPRPAPER=git (hyprpaper from git on Hyprland) and
+# WAYLAND_TEST_INSTALL_ARGS. info.txt records WAYLAND_TEST_HYPRPAPER.
 # Variables for tests: SOAK_RUN (run.sh), SOAK_POLL (30), SOAK_COPY (300), SOAK_CHECKPOINT,
 # SOAK_MAX_SAMPLE_AGE (150; for a VM, SOAK_COPY is added), SOAK_VM_MEMORY (3072 MiB),
 # SOAK_VM_CPUS (2), SOAK_HOST_LOAD (60), SOAK_OUT_DIR (tests/leak/out).
@@ -138,6 +141,7 @@ start=$(date +%s)
 {
     echo "start $start $(date -Is), $seconds s, repo $repo, commit $(git -C "$repo" rev-parse --short HEAD 2> /dev/null)"
     for line in "${ROLES[@]}"; do echo "role $line"; done
+    echo "WAYLAND_TEST_HYPRPAPER=${WAYLAND_TEST_HYPRPAPER:-}"
     echo "host: $(nproc) CPUs, $(awk '/^MemTotal:/ { print $2 " KB" }' /proc/meminfo), kernel $(uname -r), load $(cut -d' ' -f1-3 /proc/loadavg)"
 } > "$dir/info.txt"
 

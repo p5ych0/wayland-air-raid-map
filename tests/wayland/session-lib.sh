@@ -65,6 +65,8 @@
 #   force_run                      starts one run of the service now, waits for its end,
 #                                  exits with the status of the run, prints one line
 #   ensure_installed               installs the program if it is not installed
+#   INSTALL_ARGS                   the arguments of WAYLAND_TEST_INSTALL_ARGS: give them
+#                                  to each install.sh run that installs
 #   state_value <key ...>          a value of the state file of the updater, as JSON
 #   picture_of <output>            the picture file of the output in the state file
 #   fixture <same | flip>          rewrites the data of the fixture server
@@ -110,6 +112,9 @@ WAYLAND_DISPLAY=
 SESSION_HAS_TARGET=0
 SCENARIO=
 SCENARIO_FAILED=0
+# WAYLAND_TEST_INSTALL_ARGS: more arguments for each install.sh run that installs (for
+# example --allow-hyprpaper-fade), separated by spaces.
+read -ra INSTALL_ARGS <<< "${WAYLAND_TEST_INSTALL_ARGS:-}"
 
 as_user_bare() {
     runuser -u "$TEST_USER" -- env -i HOME="$TEST_HOME" PATH=/usr/local/bin:/usr/bin:/bin \
@@ -388,6 +393,7 @@ set_known_wallpaper() {
 # Installs the program if it is not installed, and waits for the first run.
 # WAYLAND_TEST_NO_INSTALL=1: do not install; the scenarios then show that their checks
 # fail without the program (plan Task 11, step 2).
+# The install gets the arguments of WAYLAND_TEST_INSTALL_ARGS (INSTALL_ARGS).
 ensure_installed() {
     [ -e "$UNITDIR/$TIMER" ] && return 0
     if [ "${WAYLAND_TEST_NO_INSTALL:-}" = 1 ]; then
@@ -395,7 +401,7 @@ ensure_installed() {
         return 1
     fi
     echo "# not installed: installing first"
-    in_session /repo/install.sh > "$OUT/$SCENARIO-install.stdout" 2> "$OUT/$SCENARIO-install.stderr" || {
+    in_session /repo/install.sh "${INSTALL_ARGS[@]}" > "$OUT/$SCENARIO-install.stdout" 2> "$OUT/$SCENARIO-install.stderr" || {
         sed 's/^/#   /' "$OUT/$SCENARIO-install.stdout" "$OUT/$SCENARIO-install.stderr"
         return 1
     }
@@ -470,7 +476,7 @@ setup() {
 backend_version() {
     case $BACKEND in
         awww) in_session awww --version 2>&1 | head -n 1 ;;
-        hyprpaper) pacman -Q hyprpaper 2> /dev/null || echo 'hyprpaper (version unknown)' ;;
+        hyprpaper) pacman -Q hyprpaper-git 2> /dev/null || pacman -Q hyprpaper 2> /dev/null || echo 'hyprpaper (version unknown)' ;;
     esac
 }
 

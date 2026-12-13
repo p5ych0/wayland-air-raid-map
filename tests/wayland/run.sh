@@ -32,7 +32,17 @@
 #                       "vm <ssh port> <QEMU pid file> <disk>" (tests/leak/soak.sh)
 #   WAYLAND_TEST_*      go into the test machine: WAYLAND_TEST_LAYOUTS (scenarios/layouts.sh),
 #                       WAYLAND_TEST_NO_INSTALL=1 (session-lib.sh, ensure_installed),
-#                       WAYLAND_TEST_HYPRLAND_LUA (session-hyprland.sh)
+#                       WAYLAND_TEST_HYPRLAND_LUA (session-hyprland.sh),
+#                       WAYLAND_TEST_HYPRPAPER=git (session-hyprland.sh: hyprpaper from git
+#                       with the in-place fix, in place of the hyprpaper 0.8.5 package),
+#                       WAYLAND_TEST_INSTALL_ARGS (session-lib.sh: more install.sh arguments,
+#                       for example --allow-hyprpaper-fade),
+#                       WAYLAND_TEST_FLICKER_INFO=1 (scenarios/flicker.sh: the counts only,
+#                       and a check for black samples; for hyprpaper 0.8.5 in fade mode),
+#                       WAYLAND_TEST_FLICKER_RULE=one-black (scenarios/flicker.sh: an update
+#                       can have one (0,0,0) sample; for hyprpaper from git),
+#                       WAYLAND_TEST_EXPECT_REFUSAL=1 (scenarios/install.sh: install.sh must
+#                       refuse hyprpaper 0.8.5)
 #   vm.sh has the variables of the VM.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
