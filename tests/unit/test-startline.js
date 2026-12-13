@@ -381,6 +381,29 @@ test('cli restore with hyprpaper clears the outputs that show the map and have n
             ['eDP-1, /etc/hostname, cover', `DP-2, ${run}/wayland-air-raid-map-cleared.png, cover`]);
         assertEqual(GLib.file_test(`${run}/wayland-air-raid-map-cleared.png`, GLib.FileTest.EXISTS), true);
     }));
+// The uninstall showed the black picture on A and the saved wallpaper on B (#14). A new
+// install saves B only: the next uninstall puts B back and clears A again.
+test('cli save with hyprpaper leaves out only the outputs that show the black picture', () =>
+    withRuntimeDir(async run => {
+        const runner = hyprpaperDaemon({A: `${run}/wayland-air-raid-map-cleared.png`, B: '/x/user.png'});
+        const r = await runCli(['save'], {env: {...HYPRLAND_ENV, XDG_RUNTIME_DIR: run}, runner,
+            procNames: new Set(['hyprpaper']), readFile: () => null});
+        assertEqual(r.status, 0, r.stderr);
+        assertEqual(r.stderr, '');
+        assertDeepEqual(out(r), {backend: 'hyprpaper', outputs: {B: '/x/user.png'}});
+    }));
+// An older install saved the black picture of an earlier uninstall (#14). After a logout
+// the picture is gone. It is a picture of the program, not a missing wallpaper.
+test('cli restore with hyprpaper does not report a saved black picture that is gone', () =>
+    withRuntimeDir(async run => {
+        const black = `${run}/wayland-air-raid-map-cleared.png`;
+        const runner = hyprpaperDaemon({'eDP-1': `${run}/wayland-air-raid-map/picture-a.png`});
+        const r = await runCli(['restore', '/f.json', `${run}/wayland-air-raid-map`, black, '/app'],
+            {env: {...HYPRLAND_ENV, XDG_RUNTIME_DIR: run}, runner, procNames: new Set(['hyprpaper']),
+                readFile: () => `{"backend":"hyprpaper","outputs":{"eDP-1":"${black}"}}`});
+        assertEqual(r.status, 0, r.stderr);
+        assertDeepEqual(out(r), {restored: [], cleared: ['eDP-1']});
+    }));
 test('cli clear-own with hyprpaper shows black on the outputs that show the map', () =>
     withRuntimeDir(async run => {
         const runner = hyprpaperDaemon({A: `${run}/wayland-air-raid-map/picture-a.png`, B: '/etc/hostname'});

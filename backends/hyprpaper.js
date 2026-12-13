@@ -111,8 +111,15 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
             }
         },
 
-        async save(runner) {
-            return {outputs: Object.fromEntries(await backend.shown(runner))};
+        // The black picture of clearOwn (in runtimeDir) is not a wallpaper of the user and
+        // goes away at logout (#14). Each output that shows it is left out, so the next
+        // uninstall clears it again. If every output shows it, all stay in: the install
+        // check (the own folders of install.sh) then saves nothing, with a warning.
+        async save(runner, {runtimeDir = GLib.get_user_runtime_dir()} = {}) {
+            const shown = [...await backend.shown(runner)];
+            const black = canonicalPath(GLib.build_filenamev([runtimeDir, CLEARED]));
+            const user = shown.filter(([, path]) => path !== black);
+            return {outputs: Object.fromEntries(user.length > 0 ? user : shown)};
         },
 
         // Shows each saved picture that still exists. Returns {restored: outputs,
@@ -132,11 +139,14 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
         // hyprpaper has no fill color, as awww clear has. Shows a black picture with cover on
         // each output that shows a picture of the program (isOwn(path) is true), so that the
         // frozen map does not stay: in the label mode unchanged it looks current. The
-        // picture goes in runtimeDir (XDG_RUNTIME_DIR). Returns those outputs.
+        // picture goes in runtimeDir (XDG_RUNTIME_DIR). An output that already shows it
+        // stays as it is. Returns the outputs that get it.
         async clearOwn(runner, isOwn, {runtimeDir = GLib.get_user_runtime_dir()} = {}) {
-            const own = [...(await backend.shown(runner))].filter(([, path]) => isOwn(path)).map(([output]) => output);
-            if (own.length === 0) return own;
             const black = GLib.build_filenamev([runtimeDir, CLEARED]);
+            const shownBlack = canonicalPath(black);
+            const own = [...(await backend.shown(runner))].filter(([, path]) => isOwn(path) && path !== shownBlack)
+                .map(([output]) => output);
+            if (own.length === 0) return own;
             writeBlack(black);
             await backend.show(runner, new Map(own.map(output => [output, black])));
             return own;

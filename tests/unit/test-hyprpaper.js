@@ -192,6 +192,47 @@ test('clearOwn shows a black picture on each output that shows a picture of the 
         removeTree(tmp);
     }
 });
+// The black picture of clearOwn is not a wallpaper of the user (#14). save leaves out each
+// output that shows it, alone; the map pictures stay in for the install check (install.sh).
+test('save leaves out only the outputs that show the black picture', async () => {
+    const tmp = GLib.dir_make_tmp('hyprpaper-test-XXXXXX');
+    try {
+        const real = GLib.canonicalize_filename(tmp, null);
+        const black = `${real}/wayland-air-raid-map-cleared.png`;
+        const map = '/run/user/1/wayland-air-raid-map/picture-a.png';
+        const {runner} = fakeDaemon({A: black, B: '/x/user.png', C: map});
+        assertDeepEqual(await fast.save(runner, {runtimeDir: real}), {outputs: {B: '/x/user.png', C: map}});
+    } finally {
+        removeTree(tmp);
+    }
+});
+// Every output shows the black picture: save keeps them all, and the install check
+// (the black picture is in the own folders of install.sh) saves nothing, with a warning.
+test('save keeps the black picture when every output shows it', async () => {
+    const tmp = GLib.dir_make_tmp('hyprpaper-test-XXXXXX');
+    try {
+        const real = GLib.canonicalize_filename(tmp, null);
+        const black = `${real}/wayland-air-raid-map-cleared.png`;
+        const {runner} = fakeDaemon({A: black, B: black});
+        assertDeepEqual(await fast.save(runner, {runtimeDir: real}), {outputs: {A: black, B: black}});
+    } finally {
+        removeTree(tmp);
+    }
+});
+// The uninstall counts the black picture as a picture of the program (#14). An output
+// that already shows it is not cleared again.
+test('clearOwn leaves an output that already shows the black picture', async () => {
+    const tmp = GLib.dir_make_tmp('hyprpaper-test-XXXXXX');
+    try {
+        const real = GLib.canonicalize_filename(tmp, null);
+        const black = `${real}/wayland-air-raid-map-cleared.png`;
+        const {runner} = fakeDaemon({A: black});
+        assertDeepEqual(await fast.clearOwn(runner, path => path === black, {runtimeDir: real}), []);
+        assertDeepEqual(runner.calls, [['hyprctl', 'hyprpaper', 'listactive']]);
+    } finally {
+        removeTree(tmp);
+    }
+});
 test('clearOwn writes no picture and makes no call when no output shows the map', async () => {
     const tmp = GLib.dir_make_tmp('hyprpaper-test-XXXXXX');
     try {

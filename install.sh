@@ -285,11 +285,15 @@ unit_cache_home() {
     printf '%s\n' "${value//%%/%}"
 }
 
-# The folders with pictures of the program: the banner, the live map, the cache.
+# The folders with pictures of the program: the banner, the live map, the cache. Also
+# the black picture that the uninstall shows with hyprpaper (CLEARED in
+# backends/hyprpaper.js): it goes away at logout, so the install must not save it (#14).
+# install-cli.js save leaves out each output that shows it; only when every output shows
+# it does this check see it.
 own_folders() {
     local unit_cache
     printf '%s\n' "$APPDIR" "$NEW" "$OLD" "$CACHEDIR"
-    [ -z "${XDG_RUNTIME_DIR:-}" ] || printf '%s\n' "$XDG_RUNTIME_DIR/$APP"
+    [ -z "${XDG_RUNTIME_DIR:-}" ] || printf '%s\n' "$XDG_RUNTIME_DIR/$APP" "$XDG_RUNTIME_DIR/$APP-cleared.png"
     unit_cache=$(unit_cache_home)
     [[ $unit_cache != /* ]] || printf '%s\n' "$unit_cache/$APP"
 }
