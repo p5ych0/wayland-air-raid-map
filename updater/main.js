@@ -5,20 +5,22 @@
 // that started less than 20 s ago (the compositor socket mtime).
 // Exit 1: a run error, with one line on stderr; systemd then shows the failure banner.
 // Variables: AIR_RAID_MAP_LABEL_MODE (updated | unchanged; the default comes from the
-// wallpaper program), the compositor variables (HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK,
-// NIRI_SOCKET) and AIR_RAID_MAP_API_BASE (net.js).
+// wallpaper program: unchanged for hyprpaper 0.8.5 in fade mode), the compositor
+// variables (HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK, NIRI_SOCKET) and
+// AIR_RAID_MAP_API_BASE (net.js).
 // Test hook: AIR_RAID_MAP_DISPLAY='WxH@S[,...]' replaces the monitor list
 // (compositors/index.js). Its outputs are named OUT-1, OUT-2, ..., which no real
 // compositor has, so do not set it in a real session.
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import System from 'system';
-import {coverWarnings, detectBackend} from '../backends/index.js';
+import {coverWarnings, detectBackend, resolveHyprpaper} from '../backends/index.js';
 import {detectCompositor, socketAgeMs} from '../compositors/index.js';
 import {monotonicMs, realRunner, RUN_BUDGET_MS} from './command.js';
 import {apiBase, createSession} from './net.js';
-import {processNames} from './processes.js';
+import {processIdentity, processNames} from './processes.js';
 import {runOnce, sessionEnded} from './run.js';
-import {appPaths} from './store.js';
+import {appPaths, writeTextAtomic} from './store.js';
 
 const NAME = 'wayland-air-raid-map';
 const TIMER = 'wayland-air-raid-map.timer';
@@ -28,6 +30,9 @@ const LABEL_MODES = ['updated', 'unchanged'];
 // program. While the compositor socket is younger than this, no wallpaper program is not
 // a run error: the next run (30 s later) tries again.
 const LOGIN_WAIT_MS = 20000;
+// This file runs as APPDIR/updater/main.js. install.sh --allow-hyprpaper-fade writes the
+// marker APPDIR/allow-hyprpaper-fade: the user accepts the fade of hyprpaper 0.8.5.
+const FADE_MARKER = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent().get_child('allow-hyprpaper-fade');
 
 const oneLine = text => String(text).replace(/\s*\n\s*/g, ' ').trim();
 const messageOf = e => (e && e.message !== undefined ? e.message : String(e));
@@ -68,6 +73,17 @@ async function stopTimer() {
     }
 }
 
+// The options of checkHyprpaper. The verdict is cached for each hyprpaper process, next
+// to the state file: the commands run again only when a new hyprpaper starts.
+function hyprpaperCheckOptions(paths) {
+    return {
+        identity: processIdentity('hyprpaper'),
+        cacheFile: GLib.build_filenamev([paths.runtimeDir, 'hyprpaper-check.json']),
+        readFile: path => new TextDecoder().decode(GLib.file_get_contents(path)[1]),
+        writeFile: writeTextAtomic,
+    };
+}
+
 async function main() {
     // The time budget starts here, before the first command.
     const deadline = monotonicMs() + RUN_BUDGET_MS;
@@ -83,7 +99,16 @@ async function main() {
     let result;
     try {
         const names = processNames();
-        const backend = detectBackend(compositor.name, names);
+        const detected = detectBackend(compositor.name, names);
+        const paths = appPaths();
+        // A hyprpaper without the in-place fix runs only in fade mode.
+        const backend = await resolveHyprpaper(detected, {
+            runner: realRunner,
+            allowFade: FADE_MARKER.query_exists(null),
+            checkOptions: detected.name === 'hyprpaper' ? hyprpaperCheckOptions(paths) : undefined,
+        });
+        if (backend.fade)
+            print(`${NAME}: ${backend.fadeDetail}: fade mode (--allow-hyprpaper-fade); the map changes only when the data changes`);
         // swaybg or hyprpaper next to awww can cover the map: a warning in each run.
         for (const text of coverWarnings(compositor.name, backend, names)) warn(text);
         const base = apiBase();
@@ -93,7 +118,7 @@ async function main() {
             runner: realRunner,
             compositor,
             backend,
-            paths: appPaths(),
+            paths,
             now: Date.now(),
             deadline,
             base,

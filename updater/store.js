@@ -32,7 +32,7 @@ export function readJson(path, fallback) {
     }
 }
 
-function writeTextAtomic(path, text) {
+export function writeTextAtomic(path, text) {
     GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o755);
     Gio.File.new_for_path(path).replace_contents(
         new TextEncoder().encode(text), null, false, Gio.FileCreateFlags.REPLACE_DESTINATION, null);

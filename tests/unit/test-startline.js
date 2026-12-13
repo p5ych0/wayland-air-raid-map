@@ -4,6 +4,7 @@ import {test, run, assertDeepEqual, assertEqual} from '../lib/assert.js';
 import {fakeRunner} from '../lib/fake-runner.js';
 import {startLine} from '../../updater/startline.js';
 import {runCli} from '../../updater/install-cli.js';
+import {canonicalPath} from '../../updater/paths.js';
 
 const HOME = '/home/u';
 const CMD = `${HOME}/.local/share/wayland-air-raid-map/start`;
@@ -131,19 +132,65 @@ const opts = (env, table, extra = {}) => ({env, runner: fakeRunner(table), procN
 test('cli detect', async () => {
     const r = await runCli(['detect'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon'])}));
     assertEqual(r.status, 0);
-    assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww', covers: []});
+    assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww', covers: [], fade: false});
     assertEqual(r.stderr, '');
 });
 test('cli detect: swaybg or hyprpaper next to awww is a warning, not a failure', async () => {
     const r = await runCli(['detect'], opts({SWAYSOCK: '/s'}, [], {procNames: new Set(['awww-daemon', 'swaybg'])}));
     assertEqual(r.status, 0);
-    assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww', covers: ['swaybg']});
+    assertDeepEqual(out(r), {compositor: 'sway', backend: 'awww', covers: ['swaybg'], fade: false});
     assertEqual(/^wayland-air-raid-map: warning: swaybg runs too: /.test(r.stderr), true, r.stderr);
 });
 test('cli disabled-pairs gives BACKEND_DISABLED for failed.sh', async () => {
     const r = await runCli(['disabled-pairs'], opts({}, []));
     assertEqual(r.status, 0);
-    assertEqual(r.stdout, 'hyprland/hyprpaper\n');
+    assertEqual(r.stdout, '');
+});
+// hyprpaper 0.8.5 shows a fade at each change of the map. detect refuses it, unless
+// the install gives --allow-hyprpaper-fade.
+const HYPRLAND_ENV = {HYPRLAND_INSTANCE_SIGNATURE: 'sig', XDG_RUNTIME_DIR: '/run/user/1'};
+const HYPRPAPER_085 = [[/^hyprpaper --version$/, {stdout: 'hyprpaper v0.8.5\n'}], [/^pacman -Q hyprpaper-git$/, {status: 1}]];
+const HYPRPAPER_GIT = [[/^hyprpaper --version$/, {stdout: 'hyprpaper v0.8.5\n'}],
+    [/^pacman -Q hyprpaper-git$/, {stdout: 'hyprpaper-git 0.8.5.r6.gc642b41-1\n'}]];
+const REFUSAL = 'hyprpaper 0.8.5 shows a short fade at each change of the map. Choose one: install hyprpaper-git ' +
+    'from the AUR, or wait for a hyprpaper release after 0.8.5; run ./install.sh --allow-hyprpaper-fade to accept ' +
+    'the fade; or use awww (start awww-daemon). See the README.';
+test('cli detect refuses hyprpaper 0.8.5 without --allow-hyprpaper-fade', async () => {
+    const r = await runCli(['detect'], opts(HYPRLAND_ENV, HYPRPAPER_085, {procNames: new Set(['hyprpaper'])}));
+    assertDeepEqual(r, {status: 1, stdout: '', stderr: `wayland-air-raid-map: ${REFUSAL}`});
+});
+test('cli detect accepts hyprpaper 0.8.5 with --allow-hyprpaper-fade', async () => {
+    const r = await runCli(['detect', '--allow-hyprpaper-fade'],
+        opts(HYPRLAND_ENV, HYPRPAPER_085, {procNames: new Set(['hyprpaper'])}));
+    assertEqual(r.status, 0, r.stderr);
+    assertDeepEqual(out(r), {compositor: 'hyprland', backend: 'hyprpaper', covers: [], fade: true});
+});
+test('cli detect accepts hyprpaper-git 0.8.5.r6 with no fade', async () => {
+    for (const args of [['detect'], ['detect', '--allow-hyprpaper-fade']]) {
+        const r = await runCli(args, opts(HYPRLAND_ENV, HYPRPAPER_GIT, {procNames: new Set(['hyprpaper'])}));
+        assertEqual(r.status, 0, r.stderr);
+        assertDeepEqual(out(r), {compositor: 'hyprland', backend: 'hyprpaper', covers: [], fade: false});
+    }
+});
+test('cli detect refuses an unknown argument', async () => {
+    const r = await runCli(['detect', '--nope'], opts(HYPRLAND_ENV, HYPRPAPER_GIT, {procNames: new Set(['hyprpaper'])}));
+    assertEqual(r.status, 1);
+    assertEqual(r.stderr, 'wayland-air-raid-map: detect: unknown argument --nope. Use --allow-hyprpaper-fade.');
+});
+// The uninstall must put the wallpaper back also when the hyprpaper has no fix.
+test('restore works on hyprpaper 0.8.5 without the marker', async () => {
+    const shown = canonicalPath('/etc/hostname');
+    const runner = fakeRunner([...HYPRPAPER_085, [/^hyprctl hyprpaper wallpaper/, {}],
+        [/^hyprctl hyprpaper listactive$/, {stdout: `eDP-1: ${shown}\n`}]]);
+    const options = {env: HYPRLAND_ENV, runner, procNames: new Set(['hyprpaper']),
+        readFile: () => '{"backend":"hyprpaper","outputs":{"eDP-1":"/etc/hostname"}}'};
+    const restored = await runCli(['restore', '/f.json', '/run/user/1/wayland-air-raid-map'], options);
+    assertEqual(restored.status, 0, restored.stderr);
+    assertDeepEqual(out(restored), {restored: ['eDP-1'], cleared: []});
+    const cleared = await runCli(['clear-own', '/run/user/1/wayland-air-raid-map'], options);
+    assertEqual(cleared.status, 0, cleared.stderr);
+    assertDeepEqual(out(cleared), {cleared: []});
+    assertEqual(runner.calls.some(c => c[0] === 'hyprpaper' || c[0] === 'pacman'), false, 'no version command');
 });
 // A shell of an earlier session (tmux, ssh) keeps the variable of a compositor that is
 // gone. The install would import the dead socket into the manager; detect fails instead.

@@ -11,8 +11,8 @@
 #               tests/wayland/.cache/vm (git-ignored); vm.sh makes it on the first run.
 # Usage: tests/wayland/run.sh <compositor> <backend> [scenario ...]
 #   compositor/backend: sway/awww, niri/awww, hyprland/awww, hyprland/hyprpaper
-#   hyprland/hyprpaper is in BACKEND_DISABLED (backends/index.js), so install.sh refuses
-#   it. To test the pair again, remove it from BACKEND_DISABLED in the working tree first:
+#   hyprland/hyprpaper needs a hyprpaper with the in-place fix (hyprpaper-git on Arch):
+#   install.sh refuses hyprpaper 0.8.5 without --allow-hyprpaper-fade (backends/index.js).
 #   run.sh uses the working tree (a read-only mount or a copy), not a commit.
 #   scenarios (default, in this order): install layouts flicker banner no-compositor
 #   session-end uninstall uninstall-color

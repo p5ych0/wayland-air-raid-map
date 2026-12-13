@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 import {makeAwww} from './awww.js';
+import {checkHyprpaper} from './hyprpaper-check.js';
 import {hyprpaper} from './hyprpaper.js';
 
-// 'compositor/backend' pairs that are turned off in this version.
-// hyprland/hyprpaper: hyprpaper 0.8.5 makes a new surface at each change, so Hyprland shows
-// its background color or a fade between two pictures. No method of hyprpaper 0.8.5 changes
-// the picture in place (docs/decisions/2026-12-12-backend-update-method.md).
-export const BACKEND_DISABLED = new Set(['hyprland/hyprpaper']);
+// 'compositor/backend' pairs that are turned off in this version. No pair is turned off.
+// hyprland/hyprpaper is on: resolveHyprpaper refuses a hyprpaper 0.8.5, which makes a new
+// surface at each change (docs/decisions/2026-12-12-backend-update-method.md), unless
+// the user accepts the fade.
+export const BACKEND_DISABLED = new Set();
 
 const DISPLAY = {hyprland: 'Hyprland', sway: 'Sway', niri: 'niri'};
 
@@ -17,11 +18,7 @@ const PROGRAMS = [
 ];
 
 // Why a pair is turned off, for the refusal message.
-const DISABLED_REASON = {
-    'hyprland/hyprpaper': 'it shows the background between two pictures. ' +
-        'Use awww: start awww-daemon, remove the line that starts hyprpaper, and run pkill -x hyprpaper ' +
-        '(hyprpaper can cover awww)',
-};
+const DISABLED_REASON = {};
 
 const SWAYBG = 'swaybg is not supported: it cannot change the picture without a restart. Use awww instead. Run ./install.sh for the steps.';
 
@@ -84,6 +81,25 @@ export function detectBackend(compositorName, names, disabled = BACKEND_DISABLED
     if (disabled.has(pair))
         throw new Error(disabledMessage(pair, backend.name, display));
     return backend;
+}
+
+// The message when the hyprpaper has no in-place fix and the user did not accept the fade.
+// detail comes from checkHyprpaper, for example 'hyprpaper 0.8.5'.
+const fadeRefusal = detail => `${detail} shows a short fade at each change of the map. Choose one: ` +
+    'install hyprpaper-git from the AUR, or wait for a hyprpaper release after 0.8.5; ' +
+    'run ./install.sh --allow-hyprpaper-fade to accept the fade; or use awww (start awww-daemon). See the README.';
+
+// Returns the backend to use. A backend other than hyprpaper does not change. A hyprpaper
+// with the in-place fix is returned as it is (label mode updated). A hyprpaper without the
+// fix is used only when allowFade is true: then the label mode is unchanged, so the picture
+// changes only when the data changes (fewer fades). Otherwise it throws the refusal.
+// checkOptions go to check (checkHyprpaper: identity, cacheFile, readFile, writeFile).
+export async function resolveHyprpaper(backend, {runner, allowFade, check = checkHyprpaper, checkOptions}) {
+    if (backend.name !== 'hyprpaper') return backend;
+    const {fixed, detail} = await check(runner, checkOptions);
+    if (fixed) return backend;
+    if (!allowFade) throw new Error(fadeRefusal(detail));
+    return {...backend, labelMode: 'unchanged', fade: true, fadeDetail: detail};
 }
 
 // The programs that draw a background surface next to awww. awww is chosen when one of

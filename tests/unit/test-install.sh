@@ -393,7 +393,7 @@ check 'install: status' 0 "$code"
 check 'install copies only runtime files, and draws the small banner' \
     'LICENSE backends banner.png compositors core disabled-pairs failed.sh start updater' \
     "$(cd "$app" && echo *)"
-check 'install writes the turned-off pairs for failed.sh' 'hyprland/hyprpaper' "$(cat "$app/disabled-pairs" 2>&1)"
+check 'install writes the turned-off pairs for failed.sh: none in this version' '' "$(cat "$app/disabled-pairs" 2>&1)"
 check 'install on Sway: no monitor sizes, no full-size banners' \
     "gjs -m $app.new/updater/banner.js $app.new/banner.png" \
     "$(grep -e 'banner-sizes' -e 'banner.js' "$c/log")"
