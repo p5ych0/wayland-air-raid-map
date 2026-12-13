@@ -107,7 +107,8 @@ async function main() {
             allowFade: FADE_MARKER.query_exists(null),
             checkOptions: detected.name === 'hyprpaper' ? hyprpaperCheckOptions(paths) : undefined,
         });
-        if (backend.fade)
+        // One line for each hyprpaper process: a check from the cache prints nothing.
+        if (backend.fade && !backend.fadeCached)
             print(`${NAME}: ${backend.fadeDetail}: fade mode (--allow-hyprpaper-fade); the map changes only when the data changes`);
         // swaybg or hyprpaper next to awww can cover the map: a warning in each run.
         for (const text of coverWarnings(compositor.name, backend, names)) warn(text);

@@ -134,7 +134,7 @@ const fakeCheck = verdict => {
     return check;
 };
 const FIXED = {fixed: true, detail: 'hyprpaper-git 0.8.5.r6'};
-const OLD = {fixed: false, detail: 'hyprpaper 0.8.5'};
+const OLD = {fixed: false, detail: 'hyprpaper 0.8.5', cached: false};
 const hyprpaperBackend = () => detectBackend('hyprland', names('hyprpaper'));
 const rejection = async promise => {
     try {
@@ -160,7 +160,15 @@ test('resolveHyprpaper: hyprpaper 0.8.5 with the fade marker uses the unchanged 
     assertEqual(backend.name, 'hyprpaper');
     assertEqual(backend.labelMode, 'unchanged');
     assertEqual(backend.fade, true);
+    assertEqual(backend.fadeDetail, 'hyprpaper 0.8.5');
+    assertEqual(backend.fadeCached, false);
     assertEqual(typeof backend.show, 'function');
+});
+// main.js prints the fade line only when the check ran the commands (fadeCached false).
+test('resolveHyprpaper: the fade backend carries the cached flag of the check', async () => {
+    const backend = await resolveHyprpaper(hyprpaperBackend(),
+        {runner: {}, allowFade: true, check: fakeCheck({...OLD, cached: true})});
+    assertEqual(backend.fadeCached, true);
 });
 test('resolveHyprpaper: hyprpaper 0.8.5 without the fade marker is refused', async () => {
     assertEqual(await rejection(resolveHyprpaper(hyprpaperBackend(), {runner: {}, allowFade: false, check: fakeCheck(OLD)})),

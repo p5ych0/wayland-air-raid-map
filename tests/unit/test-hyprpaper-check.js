@@ -52,7 +52,7 @@ const gitRunner = () => fakeRunner([
 test('fixed git build', async () => {
     const m = memory();
     const result = await checkHyprpaper(gitRunner(), {identity: null, cacheFile: '/c', ...m});
-    assertDeepEqual(result, {fixed: true, detail: 'hyprpaper-git 0.8.5.r6'});
+    assertDeepEqual(result, {fixed: true, detail: 'hyprpaper-git 0.8.5.r6', cached: false});
 });
 test('missing pacman', async () => {
     const runner = fakeRunner([
@@ -94,17 +94,21 @@ test('the verdict is cached per process', async () => {
     const first = await checkHyprpaper(runner, options('42:100'));
     assertEqual(runner.calls.length, 2);
     assertEqual(m.store.writes, 1);
+    assertEqual(first.cached, false);
+    // The cache file holds the verdict only, not the cached flag.
+    assertDeepEqual(JSON.parse(m.store.text), {identity: '42:100', fixed: true, detail: 'hyprpaper-git 0.8.5.r6'});
     const second = await checkHyprpaper(runner, options('42:100'));
     assertEqual(runner.calls.length, 2);
-    assertDeepEqual(second, first);
-    await checkHyprpaper(runner, options('43:200'));
+    assertDeepEqual(second, {...first, cached: true});
+    const third = await checkHyprpaper(runner, options('43:200'));
     assertEqual(runner.calls.length, 4);
+    assertEqual(third.cached, false);
     assertEqual(JSON.parse(m.store.text).identity, '43:200');
 });
 test('corrupt cache', async () => {
     const m = memory('{');
     const runner = gitRunner();
-    await checkHyprpaper(runner, {identity: '42:100', cacheFile: '/c', ...m});
+    assertEqual((await checkHyprpaper(runner, {identity: '42:100', cacheFile: '/c', ...m})).cached, false);
     assertEqual(runner.calls.length, 2);
     assertEqual(m.store.writes, 1);
     assertEqual(JSON.parse(m.store.text).identity, '42:100');
@@ -112,8 +116,8 @@ test('corrupt cache', async () => {
 test('null identity: no cache', async () => {
     const m = memory(JSON.stringify({identity: null, fixed: true, detail: 'x'}));
     const runner = gitRunner();
-    await checkHyprpaper(runner, {identity: null, cacheFile: '/c', ...m});
-    await checkHyprpaper(runner, {identity: null, cacheFile: '/c', ...m});
+    assertEqual((await checkHyprpaper(runner, {identity: null, cacheFile: '/c', ...m})).cached, false);
+    assertEqual((await checkHyprpaper(runner, {identity: null, cacheFile: '/c', ...m})).cached, false);
     assertEqual(runner.calls.length, 4);
     assertEqual(m.store.writes, 0);
 });

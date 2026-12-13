@@ -68,11 +68,12 @@ function readCache(readFile, cacheFile) {
 }
 
 // identity is '<pid>:<starttime>' of the running hyprpaper, or null. The verdict is
-// cached per identity: a new process runs the commands again.
+// cached per identity: a new process runs the commands again. Returns {fixed, detail,
+// cached}: cached is true when the cache answered and no command ran.
 export async function checkHyprpaper(runner, {identity, cacheFile, readFile, writeFile}) {
     if (identity !== null) {
         const cache = readCache(readFile, cacheFile);
-        if (cache && cache.identity === identity) return {fixed: cache.fixed, detail: cache.detail};
+        if (cache && cache.identity === identity) return {fixed: cache.fixed, detail: cache.detail, cached: true};
     }
     const texts = {
         versionText: await outputOf(runner, ['hyprpaper', '--version']),
@@ -86,5 +87,5 @@ export async function checkHyprpaper(runner, {identity, cacheFile, readFile, wri
             // The verdict is correct without the cache.
         }
     }
-    return verdict;
+    return {...verdict, cached: false};
 }

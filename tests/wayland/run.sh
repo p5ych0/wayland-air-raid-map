@@ -13,7 +13,6 @@
 #   compositor/backend: sway/awww, niri/awww, hyprland/awww, hyprland/hyprpaper
 #   hyprland/hyprpaper needs a hyprpaper with the in-place fix (hyprpaper-git on Arch):
 #   install.sh refuses hyprpaper 0.8.5 without --allow-hyprpaper-fade (backends/index.js).
-#   run.sh uses the working tree (a read-only mount or a copy), not a commit.
 #   scenarios (default, in this order): install layouts flicker banner no-compositor
 #   session-end uninstall uninstall-color
 #   (the scenario soak is not in the default list: tests/leak/soak.sh starts it)
