@@ -20,8 +20,8 @@
 //   A pair is <p>-updater and <p>-control (sway, hyprland, and hyprpaper: hyprpaper-updater
 //   with hyprpaper-control gets the same checks as the awww pairs). A control without its
 //   updater (for example hyprpaper-control alone) is information only: its numbers are
-//   printed, not judged, and its data problems are WARNING lines. An updater-only role (the 1-hour run of another pair)
-//   has no control: it gets the data checks, check 4, the picture-change rule of check 5
+//   printed, not judged, and its data problems are WARNING lines. An updater-only role
+//   (the 1-hour run of another pair) has no control: it gets the data checks, check 4, the picture-change rule of check 5
 //   (at least 10 changes per hour), the CPU data rule and the rule that its wallpaper
 //   program is in every sample with one PID; with fewer than 2 usable
 //   samples of its wallpaper program, it fails (PENDING in the first 10 minutes while the

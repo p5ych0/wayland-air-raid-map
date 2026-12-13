@@ -99,15 +99,18 @@ you need no option.
 
 With each hyprpaper, the map uses the label mode `unchanged`. The time at the
 top right is the time of the last change of the data, with the words
-**без змін з** (no change since). The picture changes only when the alerts
-or the threats change, not each minute. So a fade or a black frame comes
-only at a change of the data.
+**без змін з** (no change since). The picture does not change each minute.
+It changes when the alerts or the threats change, when the data becomes
+stale or valid again, after a program update, and when the failure banner
+shows or goes. So a fade or a black frame comes mostly at a change of the
+data.
 
 **The rare black frame.** hyprpaper from git can show one black frame at a
-change of the map. In the test machine, the first test run had one black
-frame in 15 of 100 changes. The second test run had no black frame in 100
-changes. No test showed the Hyprland background or a fade. A black frame
-shows for about one frame of the monitor (about 17 ms at 60 Hz).
+change of the map. The test saw a black frame in 15 of 100 changes in the
+first run, and in 0 of 100 in the second run. The test sees only some
+frames, so the real number can be higher. No test showed the Hyprland
+background or a fade. A black frame shows for about one frame of the monitor
+(about 17 ms at 60 Hz).
 
 **hyprpaper 0.8.5.** If hyprpaper 0.8.5 runs, the installer stops with this
 message:
@@ -314,6 +317,9 @@ git pull
 The installer replaces the program. It keeps the wallpaper that it saved at
 the first install.
 
+With hyprpaper 0.8.5, run `./install.sh --allow-hyprpaper-fade` again at
+each update.
+
 ### Uninstall
 
 ```sh
@@ -336,6 +342,8 @@ The uninstall prints what it did, for example
 `Restored the saved wallpaper on DP-1.`,
 `Cleared HDMI-A-1: it showed the map.`, or
 `Nothing was saved; cleared the map from DP-1.`
+The "cleared" messages apply to awww. With hyprpaper and no saved
+wallpaper, each monitor keeps the last map after the uninstall.
 
 If the uninstall cannot put back your wallpaper, it keeps the saved
 wallpaper in `~/.local/state/wayland-air-raid-map-saved-wallpaper.json`. If

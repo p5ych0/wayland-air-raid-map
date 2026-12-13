@@ -38,8 +38,8 @@
 # (<p>-control and <p>-updater) sets a picture as many times as the updater changed its
 # picture: at each pass of the watch, this script writes that number to the file
 # "target" of the control machine (a container: the mount of its folder; a VM: ssh).
-# A control without its updater role (hyprpaper-control alone) sets a picture every <period> s. sway: a Podman container; hyprland: a
-# QEMU/KVM VM (tests/wayland/vm.sh).
+# A control without its updater role (hyprpaper-control alone) sets a picture every
+# <period> s. sway: a Podman container; hyprland: a QEMU/KVM VM (tests/wayland/vm.sh).
 #
 # Usage: tests/leak/soak.sh <seconds> [<role name> ...]
 #   The default roles: the sway and hyprland pairs, and hyprpaper-control alone (the soak of
