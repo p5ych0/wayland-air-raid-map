@@ -61,6 +61,7 @@ else
     echo "container $container" > "$WAYLAND_TEST_MACHINE_FILE"
 fi
 echo "$WAYLAND_TEST_SOAK_ROLE $WAYLAND_TEST_SOAK_SECONDS $WAYLAND_TEST_SOAK_PERIOD" > "$out/args"
+echo "\${WAYLAND_TEST_SOAK_LABEL_MODE-unset}" > "$out/label"
 printf '# epoch\\telapsed_s\\n' > "$out/samples.tsv"
 # An updater: three runs, with two picture changes.
 if [ "$WAYLAND_TEST_SOAK_ROLE" = updater ]; then
@@ -149,7 +150,7 @@ function soakWith(behaviors, {env = {}, signalAfter = null, noNames = false} = {
             hostLoad: lines(read(`${soakDir}/host-load.tsv`)),
             // Read now: the folder goes in the finally block.
             files: Object.fromEntries(['hyprland-updater/samples.tsv', 'hyprland-updater/sampler.log', 'sway-control/args',
-                'niri-updater/args', 'hyprpaper-control/args',
+                'niri-updater/args', 'hyprpaper-control/args', 'hyprpaper-updater/label', 'sway-updater/label',
                 'sway-control/target', 'hyprland-control/target', 'hyprpaper-control/target']
                 .map(name => [name, read(`${soakDir}/${name}`)])),
             disks: [], qemu: [],
@@ -274,6 +275,22 @@ test('hyprpaper-updater and hyprpaper-control are a pair of the soak time, with 
     assertTrue(/^role hyprpaper-control hyprland hyprpaper control 5 60$/m.test(r.info), `info.txt:\n${r.info}`);
     assertEqual((r.files['hyprpaper-control/args'] ?? '').trim(), 'control 5 60', 'the role variables of run.sh');
     assertEqual((r.files['hyprpaper-control/target'] ?? '').trim(), '2', 'the target of the hyprpaper control');
+});
+
+test('SOAK_LABEL_MODE goes to the machines as WAYLAND_TEST_SOAK_LABEL_MODE, and info.txt records it', () => {
+    const r = soakWith({'hyprpaper-updater': 'ok', 'hyprpaper-control': 'ok'}, {env: {SOAK_LABEL_MODE: 'updated'}});
+    assertEqual(r.status, 0, `exit status; output:\n${r.output}`);
+    assertEqual((r.files['hyprpaper-updater/label'] ?? '').trim(), 'updated', 'the label mode of the updater machine');
+    assertTrue(/^SOAK_LABEL_MODE=updated$/m.test(r.info), `info.txt:\n${r.info}`);
+    const plain = soakWith({'sway-updater': 'ok'});
+    assertEqual((plain.files['sway-updater/label'] ?? '').trim(), '', 'no label mode: the default of the backend');
+    assertTrue(/^SOAK_LABEL_MODE=$/m.test(plain.info), `info.txt:\n${plain.info}`);
+});
+
+test('soak.sh refuses an unknown SOAK_LABEL_MODE', () => {
+    const r = soakWith({'sway-updater': 'ok'}, {env: {SOAK_LABEL_MODE: 'sometimes'}});
+    assertEqual(r.status, 2, `exit status; output:\n${r.output}`);
+    assertTrue(r.output.includes('SOAK_LABEL_MODE must be empty, updated or unchanged'), r.output);
 });
 
 test('the hyprpaper control alone is information only: SOAK_HYPRPAPER_SECONDS, every 30 s, with no target', () => {

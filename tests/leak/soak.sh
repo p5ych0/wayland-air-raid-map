@@ -14,7 +14,7 @@
 #                      --allow-hyprpaper-fade. Use hyprpaper from git:
 #                        WAYLAND_TEST_HYPRPAPER=git SOAK_OUT_DIR="$PWD/tests/leak/out/hyprpaper" \
 #                            tests/leak/soak.sh 86400 hyprpaper-updater hyprpaper-control
-#                      The label mode is the hyprpaper default, unchanged.
+#                      The label mode is the hyprpaper default, unchanged, or SOAK_LABEL_MODE.
 #   hyprpaper-control  hyprland hyprpaper  control. With hyprpaper-updater in the roles: the
 #                      control of that pair, <seconds>, 60. Else information only
 #                      (hyprpaper issue #383): SOAK_HYPRPAPER_SECONDS (default 7200, at most
@@ -81,6 +81,10 @@
 # Variables for tests: SOAK_RUN (run.sh), SOAK_POLL (30), SOAK_COPY (300), SOAK_CHECKPOINT,
 # SOAK_MAX_SAMPLE_AGE (150; for a VM, SOAK_COPY is added), SOAK_VM_MEMORY (3072 MiB),
 # SOAK_VM_CPUS (2), SOAK_HOST_LOAD (60), SOAK_OUT_DIR (tests/leak/out).
+# SOAK_LABEL_MODE (updated or unchanged; default: empty, the default of the backend): the
+# label mode of the updater roles (WAYLAND_TEST_SOAK_LABEL_MODE of scenarios/soak.sh), for
+# example updated for hyprpaper-updater, so that the picture changes at about every run.
+# info.txt records it.
 set -u -o pipefail
 if [ -z "${SOAK_SELF_COPY:-}" ]; then
     SOAK_REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -101,6 +105,11 @@ KEY=$repo/tests/wayland/.cache/vm/key
 [ $# -ge 1 ] && [[ $1 =~ ^[1-9][0-9]*$ ]] || { echo "usage: $0 <seconds> [<role name> ...]" >&2; rm -f "$SOAK_SELF_COPY"; exit 2; }
 seconds=$1
 shift
+label_mode=${SOAK_LABEL_MODE:-}
+case $label_mode in
+    '' | updated | unchanged) ;;
+    *) echo "$0: SOAK_LABEL_MODE must be empty, updated or unchanged" >&2; rm -f "$SOAK_SELF_COPY"; exit 2 ;;
+esac
 hyprpaper_seconds=${SOAK_HYPRPAPER_SECONDS:-7200}
 [ "$hyprpaper_seconds" -le "$seconds" ] || hyprpaper_seconds=$seconds
 hyprpaper_period=30
@@ -161,6 +170,7 @@ start=$(date +%s)
     echo "start $start $(date -Is), $seconds s, repo $repo, commit $(git -C "$repo" rev-parse --short HEAD 2> /dev/null)"
     for line in "${ROLES[@]}"; do echo "role $line"; done
     echo "WAYLAND_TEST_HYPRPAPER=${WAYLAND_TEST_HYPRPAPER:-}"
+    echo "SOAK_LABEL_MODE=$label_mode"
     echo "host: $(nproc) CPUs, $(awk '/^MemTotal:/ { print $2 " KB" }' /proc/meminfo), kernel $(uname -r), load $(cut -d' ' -f1-3 /proc/loadavg)"
 } > "$dir/info.txt"
 
@@ -284,6 +294,7 @@ for line in "${ROLES[@]}"; do
     WAYLAND_TEST_KEEP=1 WAYLAND_TEST_OUT=$dir/$role WAYLAND_TEST_MACHINE_FILE=$dir/$role.machine \
         WAYLAND_TEST_SOAK_ROLE=${what%-only} WAYLAND_TEST_SOAK_SECONDS=$role_seconds WAYLAND_TEST_SOAK_PERIOD=$period \
         WAYLAND_TEST_VM_MEMORY=${SOAK_VM_MEMORY:-3072} WAYLAND_TEST_VM_CPUS=${SOAK_VM_CPUS:-2} \
+        WAYLAND_TEST_SOAK_LABEL_MODE=$label_mode \
         "$RUN" "$compositor" "$backend" soak < /dev/null > "$dir/start-$role.log" 2>&1 &
     wait $! || code=$?
     code=${code:-0}
