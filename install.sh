@@ -550,11 +550,22 @@ restore_old_units() {
 # The traps for SIGHUP and SIGTERM make bash wait for a running child and exit with a
 # non-zero status. So the trap uses installed, and not the status, to know that the
 # install failed. set +e: the recovery must not stop at a warning that cannot be written.
+# A second SIGHUP, SIGINT or SIGTERM must not stop the recovery half-way (#3), so the
+# recovery ignores them until it exits. The commands that it starts (systemctl, rm, mv,
+# failed.sh) get the ignored signals from it, so a Ctrl-C in the terminal, which goes to
+# the full process group, does not stop them either. None of them starts a daemon that
+# keeps the ignored signals. SIGKILL cannot be ignored: the next install puts a half
+# restored install right (install_program and install_units).
 recover_failed_install() {
     local status=$? name
+    trap '' HUP INT TERM
     set +e
     trap - EXIT
     if [ "$installed" -eq 0 ]; then
+        # Only when OLD holds a previous install to put back: not after a first install.
+        if [ -e "$OLD" ] || [ -L "$OLD" ]; then
+            echo "Restoring the previous install; please wait (Ctrl-C is ignored until this ends)." >&2
+        fi
         # A signal can come after the timer started and before finish_install. Stop
         # the new timer and a run that it started before the files change; the
         # timer_stopped step below starts the old timer again. A run that fails while

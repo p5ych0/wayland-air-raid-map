@@ -129,6 +129,15 @@ case " $* " in
             fi
         done
         [[ " $* " != *" wayland-air-raid-map.timer "* ]] || [ ! -e "$FAKE/track" ] || rm -f "$FAKE/timer.active"
+        # stop.signals: the first stop of the recovery (the timer and the service
+        # together) sends the signals in the file to its process group, as a Ctrl-C in
+        # the terminal does, and then goes on. stop.survived: this call did not die.
+        if [ -e "$FAKE/stop.signals" ] && [ "${*:3}" = 'wayland-air-raid-map.timer wayland-air-raid-map.service' ]; then
+            read -ra signals < "$FAKE/stop.signals"
+            rm -f "$FAKE/stop.signals"
+            for signal in "${signals[@]}"; do kill "-$signal" 0; done
+            : > "$FAKE/stop.survived"
+        fi
         # Did the stop of the timer and the service come before the recovery changed
         # the files?
         if [ "${*:3}" = 'wayland-air-raid-map.timer wayland-air-raid-map.service' ]; then
@@ -165,6 +174,7 @@ added_marker() { grep -E "$MARKER_RE" "$config"; }
 # new_case <name>: a fresh HOME and XDG folders in $c, and a Sway session with awww.
 new_case() {
     extra_env=()
+    launcher=()
     c="$tmp/$1"
     mkdir -p "$c/home" "$c/run"
     : > "$c/log"
@@ -184,11 +194,11 @@ new_case() {
 run_install() {
     run_with "$fakes:$sys" "$@"
 }
-# run_with <PATH> [args...]
+# run_with <PATH> [args...]. launcher: a command that runs install.sh, for example setsid.
 run_with() {
     local path=$1; shift
     code=0
-    env -i "${extra_env[@]}" PATH="$path" HOME="$c/home" FAKE="$c" AIR_RAID_MAP_OS_RELEASE="$c/os-release" \
+    "${launcher[@]}" env -i "${extra_env[@]}" PATH="$path" HOME="$c/home" FAKE="$c" AIR_RAID_MAP_OS_RELEASE="$c/os-release" \
         XDG_RUNTIME_DIR="$c/run" SWAYSOCK="$c/sway.sock" \
         "$sys/bash" "$root/install.sh" "$@" > "$c/out" 2> "$c/err" || code=$?
     out=$(cat "$c/out"); err=$(cat "$c/err")
@@ -535,6 +545,8 @@ check 'a failed timer start restores the old units' '' "$(diff -r "$c/units-befo
 check_true 'a failed timer start leaves no old program' test ! -e "$app.old"
 check 'a failed timer start leaves no unit copies' '' "$(find "$state" "$units" -name '*old*' -o -name '*.new' 2>&1)"
 check_true 'a failed timer start: message' grep -qxF 'The install failed. The previous install is back.' "$c/err"
+check_true 'a failed timer start: the wait message' \
+    grep -qxF 'Restoring the previous install; please wait (Ctrl-C is ignored until this ends).' "$c/err"
 
 # SIGTERM right after the timer starts, before the install is complete: the recovery
 # stops the units first, then deletes them. Nothing stays active.
@@ -580,6 +592,64 @@ check 'TERM after the start, update: the last systemctl call starts the timer' \
     'systemctl --user start wayland-air-raid-map.timer' "$(grep '^systemctl' "$c/log" | tail -n 1)"
 check_true 'TERM after the start, update: the timer is active' test -e "$c/timer.active"
 
+# A second signal during the recovery (#3): the recovery ignores HUP, INT and TERM, and
+# so do the commands that it starts. setsid: the signals go to the process group of
+# install.sh only, not to the tests.
+for signals in INT TERM HUP 'INT TERM'; do
+    name="signals ${signals// /+} during the recovery"
+    new_case "recovery-signals-${signals// /-}"
+    : > "$c/track"
+    run_install
+    for unit in "$units"/wayland-air-raid-map*; do echo '# old unit' >> "$unit"; done
+    cp -R "$units" "$c/units-before"
+    : > "$app/marker"
+    : > "$c/start.fail"
+    echo "$signals" > "$c/stop.signals"
+    launcher=(setsid)
+    run_install
+    check "$name: the status of the failed step" 1 "$code"
+    check_true "$name: the signals were sent" test ! -e "$c/stop.signals"
+    check_true "$name: the stop that got the signals did not die" test -e "$c/stop.survived"
+    check_true "$name: the old program is back" test -e "$app/marker"
+    check "$name: the old units are back" '' "$(diff -r "$c/units-before" "$units" 2>&1)"
+    check_true "$name: no old program is left" test ! -e "$app.old"
+    # start.fail makes this start fail too; the call is what counts here.
+    check "$name: the last systemctl call starts the old timer again" \
+        'systemctl --user start wayland-air-raid-map.timer' "$(grep '^systemctl' "$c/log" | tail -n 1)"
+    check "$name: the messages" "Restoring the previous install; please wait (Ctrl-C is ignored until this ends).
+The install failed. The previous install is back." \
+        "$(grep -xE 'Restoring .*|The install failed.*' "$c/err")"
+done
+
+# A SIGKILL cannot be ignored. It can stop the recovery after it deleted the new program
+# and before it moved the old one back, with the unit backups half moved back. The next
+# install puts the old program back first, so a failure of that install restores it,
+# and it writes all units again.
+for result in works fails; do
+    name="the install after a SIGKILL in the recovery $result"
+    new_case "after-kill-$result"
+    run_install
+    cp -R "$units" "$c/units-fresh"
+    : > "$app/marker"
+    mv "$app" "$app.old"
+    mkdir -p "$state/units-old"
+    echo '# old unit' > "$state/units-old/wayland-air-raid-map.timer"
+    echo '# half' > "$units/wayland-air-raid-map.service"
+    echo '# half' > "$units/wayland-air-raid-map.service.new"
+    [ "$result" = works ] || : > "$c/start.fail"
+    run_install
+    if [ "$result" = works ]; then
+        check "$name: status" 0 "$code"
+        check "$name: all units are written again" '' "$(diff -r "$c/units-fresh" "$units" 2>&1)"
+        check_true "$name: the new program is there" test -f "$app/start" -a ! -e "$app/marker"
+    else
+        check "$name: status" 1 "$code"
+        check_true "$name: the old program is back" test -e "$app/marker"
+    fi
+    check_true "$name: no new or old program is left" test ! -e "$app.new" -a ! -e "$app.old"
+    check_true "$name: no unit backups are left" test ! -e "$state/units-old"
+done
+
 new_case failed-first-install
 : > "$c/reload.fail"
 run_install
@@ -587,6 +657,8 @@ check_true 'a failed first install: status not 0' test "$code" -ne 0
 check 'a failed first install leaves no unit' '' "$(find "$units" -name 'wayland-air-raid-map*' 2>&1)"
 check_true 'a failed first install leaves no program' test ! -e "$app"
 check_true 'a failed first install: message' grep -qxF 'The install failed. Nothing is installed.' "$c/err"
+check_true 'a failed first install: no wait message (nothing to restore)' \
+    test -z "$(grep -F 'Restoring the previous install' "$c/err")"
 
 # The timer does not start on a first install with --add-start-line: the config does
 # not get a line that points at the deleted program.
