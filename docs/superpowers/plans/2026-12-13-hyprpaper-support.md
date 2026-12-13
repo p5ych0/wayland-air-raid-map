@@ -19,6 +19,7 @@
 - **No answer means 0.8.5:** when neither command answers or parses, the hyprpaper has no fix.
 - **The flag:** `--allow-hyprpaper-fade`. With the flag, 0.8.5 is accepted. Without it, 0.8.5 is refused.
 - **Label mode:** fixed hyprpaper uses `updated`; 0.8.5 in fade mode uses `unchanged`. `AIR_RAID_MAP_LABEL_MODE` still overrides both (updater/main.js:100).
+- **Superseded:** the spec section "Change after the gate" replaces the label-mode constraint above (every hyprpaper uses `unchanged`) and the flicker gate for the fixed hyprpaper.
 - **Do not change:** the awww backends, the cover warnings (`coverWarnings`), and the user's Hyprland animation settings.
 - **hyprpaper runs only on Hyprland.**
 - **Version:** `updater/version.js` VERSION becomes `'0.2.0'`.
