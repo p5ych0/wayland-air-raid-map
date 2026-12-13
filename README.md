@@ -466,8 +466,8 @@ soak. The details are in
 
 The program needs no build step. It uses GJS with ES modules, libsoup 3,
 Cairo, Pango, and Gio. It has no npm packages, no Python, and no compiled
-code. `core/` is a copy of `core/` from the GNOME version 0.1.1.
-`core/ORIGIN` names the commit. Port a map fix to the other repository by
+code. `core/` is a copy of `core/` from the GNOME version.
+`core/ORIGIN` names the GNOME commit. Port a map fix to the other repository by
 hand.
 
 Change `VERSION` in `updater/version.js` for each release.
@@ -493,6 +493,9 @@ variables.
 
 The leak checks are in `tests/leak/`. The resources decision gives the
 commands.
+
+`tests/check-labels.sh` downloads the NEPTUN boundaries and checks the
+oblast labels against them. It needs the network.
 
 These environment variables change a run for tests:
 
