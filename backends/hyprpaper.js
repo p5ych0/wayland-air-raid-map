@@ -44,6 +44,7 @@ export function makeHyprpaper({intervalMs = 100, limitMs = 2000} = {}) {
     const backend = {
         name: 'hyprpaper',
         fileNames: 'unique',
+        // resolveHyprpaper (index.js) changes this to unchanged for every hyprpaper.
         labelMode: 'updated',
 
         timeoutMessage: (limit = limitMs) => `hyprpaper did not show the new picture in ${limit / 1000} s`,

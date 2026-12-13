@@ -5,7 +5,7 @@
 // that started less than 20 s ago (the compositor socket mtime).
 // Exit 1: a run error, with one line on stderr; systemd then shows the failure banner.
 // Variables: AIR_RAID_MAP_LABEL_MODE (updated | unchanged; the default comes from the
-// wallpaper program: unchanged for hyprpaper 0.8.5 in fade mode), the compositor
+// wallpaper program: unchanged for hyprpaper, updated for awww), the compositor
 // variables (HYPRLAND_INSTANCE_SIGNATURE, SWAYSOCK, NIRI_SOCKET) and
 // AIR_RAID_MAP_API_BASE (net.js).
 // Test hook: AIR_RAID_MAP_DISPLAY='WxH@S[,...]' replaces the monitor list

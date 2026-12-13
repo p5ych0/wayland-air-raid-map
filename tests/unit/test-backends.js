@@ -145,14 +145,16 @@ const rejection = async promise => {
     return null;
 };
 
-test('resolveHyprpaper: a fixed hyprpaper uses the updated mode', async () => {
+test('resolveHyprpaper: a fixed hyprpaper uses the unchanged mode, with no fade', async () => {
     const check = fakeCheck(FIXED);
     const runner = {run: async () => ({status: 0, stdout: '', stderr: ''})};
     const options = {identity: '1:2', cacheFile: '/c', readFile: () => null, writeFile: () => {}};
     const backend = await resolveHyprpaper(hyprpaperBackend(), {runner, allowFade: false, check, checkOptions: options});
     assertEqual(backend.name, 'hyprpaper');
-    assertEqual(backend.labelMode, 'updated');
+    assertEqual(backend.labelMode, 'unchanged');
     assertEqual(backend.fade, undefined);
+    assertEqual(backend.fadeDetail, undefined);
+    assertEqual(typeof backend.show, 'function');
     assertDeepEqual(check.calls, [[runner, options]]);
 });
 test('resolveHyprpaper: hyprpaper 0.8.5 with the fade marker uses the unchanged mode', async () => {
@@ -187,7 +189,7 @@ test('resolveHyprpaper: awww is returned as is, with no check', async () => {
 });
 test('fade marker with a fixed hyprpaper', async () => {
     const backend = await resolveHyprpaper(hyprpaperBackend(), {runner: {}, allowFade: true, check: fakeCheck(FIXED)});
-    assertEqual(backend.labelMode, 'updated');
+    assertEqual(backend.labelMode, 'unchanged');
     assertEqual(backend.fade, undefined);
 });
 
