@@ -447,8 +447,19 @@ The details are in
 The 24-hour runs with the real timer against NEPTUN measure the memory and
 CPU time of the updater and of awww-daemon.
 
-<!-- SOAK-RESULTS -->
-The 24-hour results follow in the release notes.
+The 24-hour soak of 2026-12-12 passed every check, with awww on Sway and
+on Hyprland. A 1-hour run on niri also passed.
+
+| Compositor | Runs | Failed runs | Updater CPU | awww-daemon memory growth | awww-daemon CPU |
+| --- | --- | --- | --- | --- | --- |
+| Sway, 24 h | 2,835 | 0 | 0.96 % of one core | none | 0.010 % of one core |
+| Hyprland, 24 h | 2,789 | 0 | 0.90 % of one core | none | 0.012 % of one core |
+| niri, 1 h | 118 | 0 | 0.85 % of one core | none | 0.008 % of one core |
+
+Each run peaks at about 57 MB when it draws a new picture, and at about
+29 MB when the picture does not change. The peaks did not rise during the
+soak. The details are in
+[`docs/decisions/2026-12-12-resources.md`](docs/decisions/2026-12-12-resources.md).
 
 ## Development
 

@@ -205,4 +205,17 @@ PENDING.
 
 ### Results
 
-PENDING. At the end, run `tests/leak/soak-report.sh` and put the verdicts here. If awww fails check 5, change the awww backend to mode B (see above).
+The 24-hour soak ran from 2026-12-12 03:22 UTC to 2026-12-13 03:23 UTC (folder `soak-20261212-032233-3608436`). `tests/leak/soak-report.sh` exits 0: every verdict is PASS, with no FAIL and no REVIEW line. The 1-hour niri run (2026-12-12 05:35 to 06:35 UTC) also exits 0.
+
+| Role | Runs (success) | Failure banners | Updater CPU (all runs) | MemoryPeak mean, max | MemoryPeak trend per 100 runs | awww-daemon PSS rise beyond the control | awww-daemon CPU |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| awww on Sway, 24 h | 2,835 (2,835) | 0 | 827.6 s, 0.958 % of one core | 53.7 MB, 62.4 MB | +0.01 MB | -2 KB | 0.010 % of one core |
+| awww on Hyprland, 24 h | 2,789 (2,789) | 0 | 780.0 s, 0.903 % of one core | 52.8 MB, 57.1 MB | +0.00 MB | -1 KB | 0.012 % of one core |
+| awww on niri, 1 h | 118 (118) | 0 | 30.5 s, 0.846 % of one core | 51.1 MB, 58.1 MB | -0.20 MB | 0 KB (no control) | 0.008 % of one core |
+
+- **Picture changes:** the updater changed the picture 2,523 times on Sway and 2,502 times on Hyprland. The control sets matched them (2,523 and 2,498), and no control set failed.
+- **awww-daemon:** one PID for each role for the whole soak. The median PSS did not rise (Sway 16,752 to 16,633 KB, Hyprland 700 to 700 KB). On Hyprland, one sample in each of the updater role and the control role showed a one-sample shm spike of about 12.9 MB during a picture transfer; see the two-sample rule above.
+- **Check 4 CPU:** the updater uses 0.96 % of one core on Sway, under the 1 % limit with a small margin. This is the cost of mode A (a new picture each minute, for the `оновлено HH:MM` label). See "The CPU margin of check 4".
+- **hyprpaper control (information only, 2 h):** PSS rise 0 KB, CPU 0.174 % of one core.
+
+awww passes check 5, so the awww backend stays in mode A.
