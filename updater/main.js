@@ -78,9 +78,12 @@ async function stopTimer() {
 // to the state file: the commands run again only when a new hyprpaper starts. The cache
 // can be the first file in the runtime folder: make the folder with mode 0700 first
 // (pictureFolder), as the run does for the pictures.
+// The pid lets the check see a hyprpaper that runs an old, replaced binary.
 function hyprpaperCheckOptions(paths) {
+    const found = processIdentity('hyprpaper');
     return {
-        identity: processIdentity('hyprpaper'),
+        identity: found?.identity ?? null,
+        pid: found?.pid ?? null,
         cacheFile: GLib.build_filenamev([paths.runtimeDir, 'hyprpaper-check.json']),
         readFile: path => new TextDecoder().decode(GLib.file_get_contents(path)[1]),
         writeFile: (path, text) => {

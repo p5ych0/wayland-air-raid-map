@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {test, run, assertDeepEqual, assertEqual, assertTrue} from '../lib/assert.js';
-import {processNames, processIdentity} from '../../updater/processes.js';
+import {exeReplaced, processNames, processIdentity} from '../../updater/processes.js';
 
 // entries: {pid: [comm, real uid]}.
 function fakeProc(entries) {
@@ -34,9 +35,21 @@ test('processIdentity: pid and start time, comm with a space and a parenthesis',
     const rest = Array.from({length: 19}, (_, i) => (i === 18 ? '777' : String(i + 1))).join(' ');
     // Field 22 is the 20th field after the last ")".
     GLib.file_set_contents(`${dir}/42/stat`, `42 (hyp (a) b) S ${rest} 9 9\n`);
-    assertEqual(processIdentity('hyprpaper', dir, 1000), '42:777');
+    assertDeepEqual(processIdentity('hyprpaper', dir, 1000), {identity: '42:777', pid: 42});
     assertEqual(processIdentity('nothing', dir, 1000), null);
     assertEqual(processIdentity('hyprpaper', dir, 1001), null);
+});
+
+// pacman replaces the binary of a running process: the /proc/<pid>/exe link then ends in
+// " (deleted)".
+test('exeReplaced: the exe link ends in " (deleted)"', () => {
+    const dir = fakeProc({'42': ['hyprpaper', 1000], '43': ['hyprpaper', 1000]});
+    Gio.File.new_for_path(`${dir}/42/exe`).make_symbolic_link('/usr/bin/hyprpaper (deleted)', null);
+    Gio.File.new_for_path(`${dir}/43/exe`).make_symbolic_link('/usr/bin/hyprpaper', null);
+    assertEqual(exeReplaced(42, dir), true);
+    assertEqual(exeReplaced(43, dir), false);
+    // No link (the process ended, or no access): not replaced.
+    assertEqual(exeReplaced(99, dir), false);
 });
 
 run();

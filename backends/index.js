@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import {makeAwww} from './awww.js';
-import {checkHyprpaper} from './hyprpaper-check.js';
+import {checkHyprpaper, REPLACED_DETAIL} from './hyprpaper-check.js';
 import {hyprpaper} from './hyprpaper.js';
 
 // 'compositor/backend' pairs that are turned off in this version. No pair is turned off.
@@ -86,12 +86,15 @@ export function detectBackend(compositorName, names, disabled = BACKEND_DISABLED
 // The message when the hyprpaper has no in-place fix and the user did not accept the fade.
 // detail comes from checkHyprpaper, for example 'hyprpaper 0.8.5' or 'hyprpaper-git 0.8.5.r3'.
 // An old hyprpaper-git is installed already: the user must update it, not install it.
-const fadeRefusal = detail => `${detail} shows a short fade at each change of the map. Choose one: ` +
-    (detail.startsWith('hyprpaper-git')
+// A hyprpaper that was updated but not restarted runs the old binary: the user must restart it.
+const fadeRefusal = detail => `${detail} shows a short fade at each change of the map. ` + (detail === REPLACED_DETAIL
+    ? 'Restart hyprpaper (log out and in) and run ./install.sh again. Or run ./install.sh --allow-hyprpaper-fade ' +
+      'to accept the fade; or use awww (start awww-daemon). See the README.'
+    : 'Choose one: ' + (detail.startsWith('hyprpaper-git')
         ? 'update hyprpaper-git from the AUR to 0.8.5.r6 or later'
         : 'install hyprpaper-git from the AUR') +
     ', or wait for a hyprpaper release after 0.8.5; ' +
-    'run ./install.sh --allow-hyprpaper-fade to accept the fade; or use awww (start awww-daemon). See the README.';
+    'run ./install.sh --allow-hyprpaper-fade to accept the fade; or use awww (start awww-daemon). See the README.');
 
 // Returns the backend to use. A backend other than hyprpaper does not change. Every
 // hyprpaper has the label mode unchanged (hyprpaper.js), so the picture changes only when
@@ -99,7 +102,7 @@ const fadeRefusal = detail => `${detail} shows a short fade at each change of th
 // (docs/decisions/2026-12-12-backend-update-method.md); it is returned as it is and needs
 // no flag. A hyprpaper without the fix is used only when allowFade is true (fewer fades).
 // fadeDetail and fadeCached come from the check. Otherwise it throws the refusal.
-// checkOptions go to check (checkHyprpaper: identity, cacheFile, readFile, writeFile).
+// checkOptions go to check (checkHyprpaper: identity, pid, procDir, cacheFile, readFile, writeFile).
 export async function resolveHyprpaper(backend, {runner, allowFade, check = checkHyprpaper, checkOptions}) {
     if (backend.name !== 'hyprpaper') return backend;
     const {fixed, detail, cached} = await check(runner, checkOptions);

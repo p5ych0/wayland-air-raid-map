@@ -196,6 +196,14 @@ test('resolveHyprpaper: the refusal for an old hyprpaper-git says to update it',
         'from the AUR to 0.8.5.r6 or later, or wait for a hyprpaper release after 0.8.5; run ./install.sh ' +
         '--allow-hyprpaper-fade to accept the fade; or use awww (start awww-daemon). See the README.');
 });
+// hyprpaper was updated but runs the old binary: the refusal says to restart it.
+test('resolveHyprpaper: the refusal for a replaced binary says to restart hyprpaper', async () => {
+    const check = fakeCheck({fixed: false, detail: 'hyprpaper (updated, not restarted)'});
+    assertEqual(await rejection(resolveHyprpaper(hyprpaperBackend(), {runner: {}, allowFade: false, check})),
+        'hyprpaper (updated, not restarted) shows a short fade at each change of the map. Restart hyprpaper ' +
+        '(log out and in) and run ./install.sh again. Or run ./install.sh --allow-hyprpaper-fade to accept the ' +
+        'fade; or use awww (start awww-daemon). See the README.');
+});
 test('resolveHyprpaper: awww is returned as is, with no check', async () => {
     const awww = detectBackend('hyprland', names('awww-daemon'));
     const check = fakeCheck(OLD);

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import {test, run, assertDeepEqual, assertEqual} from '../lib/assert.js';
 import {fakeRunner} from '../lib/fake-runner.js';
 import {parseHyprpaperVersion, parsePacmanGit, hasInPlaceFix, checkHyprpaper} from '../../backends/hyprpaper-check.js';
@@ -157,6 +159,44 @@ test('null identity: no cache', async () => {
     assertEqual((await checkHyprpaper(runner, {identity: null, cacheFile: '/c', ...m})).cached, false);
     assertEqual(runner.calls.length, 4);
     assertEqual(m.store.writes, 0);
+});
+
+// pid 42 runs a binary that was replaced after it started: the exe link ends in
+// " (deleted)". The binary on disk and the package are new, but the process is old.
+function replacedProc(target = '/usr/bin/hyprpaper (deleted)') {
+    const dir = GLib.dir_make_tmp('proc-XXXXXX');
+    GLib.mkdir_with_parents(`${dir}/42`, 0o755);
+    Gio.File.new_for_path(`${dir}/42/exe`).make_symbolic_link(target, null);
+    return dir;
+}
+const REPLACED = {fixed: false, detail: 'hyprpaper (updated, not restarted)'};
+test('a replaced running binary is not fixed', async () => {
+    const m = memory();
+    const runner = gitRunner();
+    const result = await checkHyprpaper(runner, {identity: '42:100', pid: 42, procDir: replacedProc(), cacheFile: '/c', ...m});
+    assertDeepEqual(result, {...REPLACED, cached: false});
+    assertEqual(runner.calls.length, 0);
+    // The process stays old until it ends: the verdict for this process is final.
+    assertDeepEqual(JSON.parse(m.store.text), {identity: '42:100', ...REPLACED});
+});
+test('a replaced running binary is not fixed with no cache (install)', async () => {
+    const m = memory();
+    const result = await checkHyprpaper(gitRunner(), {identity: null, pid: 42, procDir: replacedProc(), cacheFile: '/c', ...m});
+    assertDeepEqual(result, {...REPLACED, cached: false});
+    assertEqual(m.store.writes, 0);
+});
+test('a binary that was not replaced is checked with the commands', async () => {
+    const runner = gitRunner();
+    const result = await checkHyprpaper(runner, {identity: null, pid: 42, procDir: replacedProc('/usr/bin/hyprpaper'),
+        cacheFile: '/c', ...memory()});
+    assertEqual(result.fixed, true);
+    assertEqual(runner.calls.length, 2);
+});
+// The cache was written before the update, from the binary that this process runs.
+test('a cached verdict of the process wins over a later update', async () => {
+    const m = memory(JSON.stringify({identity: '42:100', fixed: true, detail: 'hyprpaper-git 0.8.5.r6'}));
+    const result = await checkHyprpaper(gitRunner(), {identity: '42:100', pid: 42, procDir: replacedProc(), cacheFile: '/c', ...m});
+    assertDeepEqual(result, {fixed: true, detail: 'hyprpaper-git 0.8.5.r6', cached: true});
 });
 
 run();

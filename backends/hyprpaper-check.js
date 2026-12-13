@@ -2,9 +2,15 @@
 // Tells a hyprpaper that changes the picture in place from hyprpaper 0.8.5, which flickers.
 // Upstream commit c642b41 (6 commits after v0.8.5) fixes it. A git build of that commit
 // still prints "hyprpaper v0.8.5", so the check also reads the pacman package version.
+// The commands see the binary on disk. A running hyprpaper whose binary was replaced
+// after it started (an update with no restart) is still the old program: no fix.
+import {exeReplaced} from '../updater/processes.js';
+
 const CHECK_TIMEOUT_MS = 2000;
 const FIXED_AFTER = [0, 8, 5];
 const FIXED_REVISION = 6;
+// The detail when the running hyprpaper is older than its binary on disk.
+export const REPLACED_DETAIL = 'hyprpaper (updated, not restarted)';
 
 function compare(a, b) {
     for (let i = 0; i < 3; i++) {
@@ -74,20 +80,29 @@ function readCache(readFile, cacheFile) {
 }
 
 // identity is '<pid>:<starttime>' of the running hyprpaper, or null. The verdict is
-// cached per identity: a new process runs the commands again. A verdict after a command
+// cached per identity: a new process runs the commands again. pid is the pid of the
+// running hyprpaper, or null: when its binary was replaced, the verdict is "no fix" with
+// no command. That verdict is final for the process, so it goes into the cache too. A
+// cached verdict comes first: it is from the binary that the process runs. A verdict after a command
 // that timed out (or threw for a reason other than "not found") is used for this run but
 // is not cached, so the next run checks again. Returns {fixed, detail, cached}: cached is
 // true when the cache answered and no command ran.
-export async function checkHyprpaper(runner, {identity, cacheFile, readFile, writeFile}) {
+export async function checkHyprpaper(runner, {identity, pid = null, procDir = '/proc', cacheFile, readFile, writeFile}) {
     if (identity !== null) {
         const cache = readCache(readFile, cacheFile);
         if (cache && cache.identity === identity) return {fixed: cache.fixed, detail: cache.detail, cached: true};
     }
-    const version = await outputOf(runner, ['hyprpaper', '--version']);
-    const pacman = await outputOf(runner, ['pacman', '-Q', 'hyprpaper-git']);
-    const texts = {versionText: version.text, pacmanText: pacman.text};
-    const verdict = {fixed: hasInPlaceFix(texts), detail: describe(texts)};
-    if (identity !== null && version.final && pacman.final) {
+    let verdict, final = true;
+    if (pid !== null && exeReplaced(pid, procDir)) {
+        verdict = {fixed: false, detail: REPLACED_DETAIL};
+    } else {
+        const version = await outputOf(runner, ['hyprpaper', '--version']);
+        const pacman = await outputOf(runner, ['pacman', '-Q', 'hyprpaper-git']);
+        const texts = {versionText: version.text, pacmanText: pacman.text};
+        verdict = {fixed: hasInPlaceFix(texts), detail: describe(texts)};
+        final = version.final && pacman.final;
+    }
+    if (identity !== null && final) {
         try {
             writeFile(cacheFile, JSON.stringify({identity, ...verdict}));
         } catch (e) {

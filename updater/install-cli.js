@@ -35,7 +35,7 @@ import {detectCompositor, readMonitors, socketLive} from '../compositors/index.j
 import {PIXEL_CAP} from '../core/layout.js';
 import {realRunner} from './command.js';
 import {ownTest} from './own-picture.js';
-import {processNames} from './processes.js';
+import {processIdentity, processNames} from './processes.js';
 import {startLine, startTarget} from './startline.js';
 
 const NAME = 'wayland-air-raid-map';
@@ -135,7 +135,8 @@ async function clearOwn(backend, runner, folders, env) {
 // argv: the arguments after the script name. Returns {status, stdout, stderr}.
 // readFile(path) returns the text, or null if the file does not exist.
 // live(path) is socketLive; tests give another one.
-export async function runCli(argv, {env, runner, procNames, readFile, live = socketLive}) {
+// hyprpaperPid is the pid of the running hyprpaper, or null; procDir is /proc or a test folder.
+export async function runCli(argv, {env, runner, procNames, readFile, live = socketLive, hyprpaperPid = null, procDir = '/proc'}) {
     try {
         const [command, ...args] = argv;
         switch (command) {
@@ -155,12 +156,13 @@ export async function runCli(argv, {env, runner, procNames, readFile, live = soc
             }
             if (!live(socket))
                 throw new Error(`the ${title} socket is not live; run ./install.sh from a terminal in the running session`);
-            // The install checks hyprpaper with no cache (identity null): the commands
-            // always run. The runs of the updater keep their own cache.
+            // The install checks hyprpaper with no cache (identity null): the check always
+            // runs. The runs of the updater keep their own cache. The pid lets the check
+            // see a hyprpaper that runs an old, replaced binary.
             const backend = await resolveHyprpaper(detectBackend(compositor.name, procNames), {
                 runner,
                 allowFade: args.includes(ALLOW_FADE),
-                checkOptions: {identity: null},
+                checkOptions: {identity: null, pid: hyprpaperPid, procDir},
             });
             // swaybg or hyprpaper next to awww: a warning, and the install goes on.
             const warnings = coverWarnings(compositor.name, backend, procNames);
@@ -243,7 +245,8 @@ function readFile(path) {
 if (System.programInvocationName.endsWith('install-cli.js')) {
     const loop = GLib.MainLoop.new(null, false);
     let status = 0;
-    runCli(System.programArgs, {env: environment(), runner: realRunner, procNames: processNames(), readFile}).then(result => {
+    runCli(System.programArgs, {env: environment(), runner: realRunner, procNames: processNames(), readFile,
+        hyprpaperPid: processIdentity('hyprpaper')?.pid ?? null}).then(result => {
         if (result.stdout) print(result.stdout.replace(/\n$/, ''));
         if (result.stderr) printerr(result.stderr);
         status = result.status;

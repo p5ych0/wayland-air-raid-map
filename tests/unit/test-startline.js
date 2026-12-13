@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {test, run, assertDeepEqual, assertEqual} from '../lib/assert.js';
 import {fakeRunner} from '../lib/fake-runner.js';
@@ -172,6 +173,17 @@ test('cli detect accepts hyprpaper-git 0.8.5.r6 with no fade', async () => {
         assertEqual(r.status, 0, r.stderr);
         assertDeepEqual(out(r), {compositor: 'hyprland', backend: 'hyprpaper', covers: [], fade: false});
     }
+});
+// hyprpaper-git is installed, but the running hyprpaper is the old binary (the exe link
+// ends in " (deleted)"). detect gives the pid to the check.
+test('cli detect refuses a running hyprpaper whose binary was replaced', async () => {
+    const procDir = GLib.dir_make_tmp('proc-XXXXXX');
+    GLib.mkdir_with_parents(`${procDir}/42`, 0o755);
+    Gio.File.new_for_path(`${procDir}/42/exe`).make_symbolic_link('/usr/bin/hyprpaper (deleted)', null);
+    const r = await runCli(['detect'], opts(HYPRLAND_ENV, HYPRPAPER_GIT,
+        {procNames: new Set(['hyprpaper']), hyprpaperPid: 42, procDir}));
+    assertEqual(r.status, 1);
+    assertEqual(r.stderr.startsWith('wayland-air-raid-map: hyprpaper (updated, not restarted) shows a short fade'), true, r.stderr);
 });
 test('cli detect refuses an unknown argument', async () => {
     const r = await runCli(['detect', '--nope'], opts(HYPRLAND_ENV, HYPRPAPER_GIT, {procNames: new Set(['hyprpaper'])}));

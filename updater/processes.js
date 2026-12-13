@@ -41,9 +41,9 @@ export function processNames(procDir = '/proc', uid = ownUid()) {
     return names;
 }
 
-// '<pid>:<starttime>' of the first process of uid with this comm, or null. The start
-// time is field 22 of /proc/<pid>/stat: the 20th field after the last ")" (the comm
-// can hold spaces and ")"). A pid with another start time is another process.
+// {identity: '<pid>:<starttime>', pid} of the first process of uid with this comm, or
+// null. The start time is field 22 of /proc/<pid>/stat: the 20th field after the last ")"
+// (the comm can hold spaces and ")"). A pid with another start time is another process.
 export function processIdentity(name, procDir = '/proc', uid = ownUid()) {
     const dir = GLib.Dir.open(procDir, 0);
     try {
@@ -59,7 +59,7 @@ export function processIdentity(name, procDir = '/proc', uid = ownUid()) {
                 const stat = readText(`${procDir}/${entry}/stat`);
                 const fields = stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/);
                 if (fields.length >= 20)
-                    return `${entry}:${fields[19]}`;
+                    return {identity: `${entry}:${fields[19]}`, pid: Number(entry)};
             } catch (e) {
                 // The process ended.
             }
@@ -68,4 +68,15 @@ export function processIdentity(name, procDir = '/proc', uid = ownUid()) {
         dir.close();
     }
     return null;
+}
+
+// True when the binary of the process was replaced or removed after the process started
+// (for example by a package update): the /proc/<pid>/exe link then ends in " (deleted)".
+// A link that cannot be read (the process ended, or no access) gives false.
+export function exeReplaced(pid, procDir = '/proc') {
+    try {
+        return GLib.file_read_link(`${procDir}/${pid}/exe`).endsWith(' (deleted)');
+    } catch (e) {
+        return false;
+    }
 }
