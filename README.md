@@ -119,6 +119,10 @@ message:
 hyprpaper 0.8.5 shows a short fade at each change of the map. Choose one: install hyprpaper-git from the AUR, or wait for a hyprpaper release after 0.8.5; run ./install.sh --allow-hyprpaper-fade to accept the fade; or use awww (start awww-daemon). See the README.
 ```
 
+If `hyprpaper-git` before 0.8.5.r6 runs, the message starts with its version,
+for example `hyprpaper-git 0.8.5.r3`, and says `update hyprpaper-git from the
+AUR to 0.8.5.r6 or later`.
+
 To accept the fade, run `./install.sh --allow-hyprpaper-fade` (see
 [Install](#install)). When hyprpaper gets the fix later, the fade stops after
 hyprpaper starts again, for example at the next login. The updater checks

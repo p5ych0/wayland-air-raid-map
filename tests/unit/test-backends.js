@@ -182,6 +182,14 @@ test('resolveHyprpaper: the refusal names the detail of the check', async () => 
     assertEqual((await rejection(resolveHyprpaper(hyprpaperBackend(), {runner: {}, allowFade: false, check})))
         .startsWith('hyprpaper (version unknown) shows a short fade'), true);
 });
+// An old hyprpaper-git is installed already: the refusal says to update it.
+test('resolveHyprpaper: the refusal for an old hyprpaper-git says to update it', async () => {
+    const check = fakeCheck({fixed: false, detail: 'hyprpaper-git 0.8.5.r3'});
+    assertEqual(await rejection(resolveHyprpaper(hyprpaperBackend(), {runner: {}, allowFade: false, check})),
+        'hyprpaper-git 0.8.5.r3 shows a short fade at each change of the map. Choose one: update hyprpaper-git ' +
+        'from the AUR to 0.8.5.r6 or later, or wait for a hyprpaper release after 0.8.5; run ./install.sh ' +
+        '--allow-hyprpaper-fade to accept the fade; or use awww (start awww-daemon). See the README.');
+});
 test('resolveHyprpaper: awww is returned as is, with no check', async () => {
     const awww = detectBackend('hyprland', names('awww-daemon'));
     const check = fakeCheck(OLD);

@@ -84,9 +84,13 @@ export function detectBackend(compositorName, names, disabled = BACKEND_DISABLED
 }
 
 // The message when the hyprpaper has no in-place fix and the user did not accept the fade.
-// detail comes from checkHyprpaper, for example 'hyprpaper 0.8.5'.
+// detail comes from checkHyprpaper, for example 'hyprpaper 0.8.5' or 'hyprpaper-git 0.8.5.r3'.
+// An old hyprpaper-git is installed already: the user must update it, not install it.
 const fadeRefusal = detail => `${detail} shows a short fade at each change of the map. Choose one: ` +
-    'install hyprpaper-git from the AUR, or wait for a hyprpaper release after 0.8.5; ' +
+    (detail.startsWith('hyprpaper-git')
+        ? 'update hyprpaper-git from the AUR to 0.8.5.r6 or later'
+        : 'install hyprpaper-git from the AUR') +
+    ', or wait for a hyprpaper release after 0.8.5; ' +
     'run ./install.sh --allow-hyprpaper-fade to accept the fade; or use awww (start awww-daemon). See the README.';
 
 // Returns the backend to use. A backend other than hyprpaper does not change. Every
