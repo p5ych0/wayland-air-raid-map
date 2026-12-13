@@ -115,5 +115,7 @@ The owner chose to support the fixed hyprpaper with fewer changes:
 - **A hyprpaper with the fix** needs no flag, but uses label mode `unchanged`. The picture changes only when the data changes, so the rare black frame comes rarely.
 - **hyprpaper 0.8.5** still needs `--allow-hyprpaper-fade`, in label mode `unchanged`.
 - **The flicker gate for the fixed hyprpaper** is: each update shows the new picture within 2 seconds; no sample shows the Hyprland background or a blend of the two pictures; a wrong sample can only be (0,0,0), and at most one in each update. The test reports the count.
+- **The check runs once for each hyprpaper process.** A running process does not change its binary. So a hyprpaper update ends the fade only after hyprpaper restarts, for example at the next login.
+- **A replaced, running binary counts as no fix.** After an update with no restart, the old hyprpaper still runs. Its `/proc/<pid>/exe` link then ends in " (deleted)". The check gives "no fix", with the detail `hyprpaper (updated, not restarted)`. The refusal tells the user to restart hyprpaper and run `./install.sh` again.
 - **Upstream:** a draft bug report for hyprpaper goes to the owner, who files it.
 - The README states the rare black frame.

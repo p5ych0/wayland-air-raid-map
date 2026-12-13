@@ -298,7 +298,8 @@ run_install --uninstall --allow-hyprpaper-fade
 check 'fade flag with --uninstall: status' 0 "$code"
 check_true 'fade flag with --uninstall: the program is gone' test ! -e "$app"
 run_install --help
-check_true 'help lists the fade flag' grep -qF -- '  --allow-hyprpaper-fade  accept hyprpaper 0.8.5, which shows a short fade at each change of the map' "$c/out"
+check_true 'help lists the fade flag' grep -qF -- '  --allow-hyprpaper-fade  accept hyprpaper 0.8.5, which shows a short fade at' "$c/out"
+check_true 'help wraps the fade flag line' grep -qxF -- '                          each change of the map' "$c/out"
 
 # --- swaybg ---
 new_case swaybg-sway

@@ -56,7 +56,8 @@ Installs wayland-air-raid-map for the current user, or uninstalls it.
                           writes a backup first). For hyprland.lua and the niri
                           config.kdl, it prints the line that you must add by
                           hand.
-  --allow-hyprpaper-fade  accept hyprpaper 0.8.5, which shows a short fade at each change of the map
+  --allow-hyprpaper-fade  accept hyprpaper 0.8.5, which shows a short fade at
+                          each change of the map
   --uninstall             stop the timer, put back the saved wallpaper, and
                           delete all files
   --help                  show this help

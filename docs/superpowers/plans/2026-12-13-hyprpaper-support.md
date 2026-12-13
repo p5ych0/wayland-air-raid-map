@@ -19,7 +19,13 @@
 - **No answer means 0.8.5:** when neither command answers or parses, the hyprpaper has no fix.
 - **The flag:** `--allow-hyprpaper-fade`. With the flag, 0.8.5 is accepted. Without it, 0.8.5 is refused.
 - **Label mode:** fixed hyprpaper uses `updated`; 0.8.5 in fade mode uses `unchanged`. `AIR_RAID_MAP_LABEL_MODE` still overrides both (updater/main.js:100).
-- **Superseded:** the spec section "Change after the gate" replaces the label-mode constraint above (every hyprpaper uses `unchanged`) and the flicker gate for the fixed hyprpaper.
+- **Superseded:** the code differs from this plan at these points. The task texts below stay as they were written.
+  - **Label mode:** the spec section "Change after the gate" replaces the label-mode constraint above. Every hyprpaper uses `unchanged`, also a fixed hyprpaper.
+  - **Flicker gate:** the same spec section replaces the flicker gate for the fixed hyprpaper.
+  - **Cache folder:** `hyprpaper-check.json` goes in `runtimeDir` of `appPaths()`, next to `state.json`. It does not go in `stateDir`.
+  - **Fade line:** the install line ends "A hyprpaper after 0.8.5 ends the fade with no new install, after hyprpaper starts again (for example at the next login)."
+  - **Git build:** the VM test builds hyprpaper from git as the pacman package `hyprpaper-git`, as the AUR package does. It does not install it to `/usr/local/bin`.
+  - **Per-process check:** the check runs once for each hyprpaper process. The run prints the fade line in the journal once for each process, not in each run. `processIdentity` gives `{identity, pid}`. When the `/proc/<pid>/exe` link of the running hyprpaper ends in " (deleted)", the binary was replaced after hyprpaper started. The verdict is then "no fix", with the detail `hyprpaper (updated, not restarted)`.
 - **Do not change:** the awww backends, the cover warnings (`coverWarnings`), and the user's Hyprland animation settings.
 - **hyprpaper runs only on Hyprland.**
 - **Version:** `updater/version.js` VERSION becomes `'0.2.0'`.
