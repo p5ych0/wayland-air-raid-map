@@ -21,6 +21,7 @@ import {apiBase, createSession} from './net.js';
 import {processIdentity, processNames} from './processes.js';
 import {runOnce, sessionEnded} from './run.js';
 import {appPaths, writeTextAtomic} from './store.js';
+import {pictureFolder} from './writer.js';
 
 const NAME = 'wayland-air-raid-map';
 const TIMER = 'wayland-air-raid-map.timer';
@@ -74,13 +75,18 @@ async function stopTimer() {
 }
 
 // The options of checkHyprpaper. The verdict is cached for each hyprpaper process, next
-// to the state file: the commands run again only when a new hyprpaper starts.
+// to the state file: the commands run again only when a new hyprpaper starts. The cache
+// can be the first file in the runtime folder: make the folder with mode 0700 first
+// (pictureFolder), as the run does for the pictures.
 function hyprpaperCheckOptions(paths) {
     return {
         identity: processIdentity('hyprpaper'),
         cacheFile: GLib.build_filenamev([paths.runtimeDir, 'hyprpaper-check.json']),
         readFile: path => new TextDecoder().decode(GLib.file_get_contents(path)[1]),
-        writeFile: writeTextAtomic,
+        writeFile: (path, text) => {
+            pictureFolder(paths.runtimeDir);
+            writeTextAtomic(path, text);
+        },
     };
 }
 

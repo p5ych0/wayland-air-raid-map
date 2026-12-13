@@ -1166,6 +1166,36 @@ test('main does not wait when the socket mtime is in the future', () => withRun(
     assertTrue(/^wayland-air-raid-map: No supported wallpaper program runs\./.test(result.stderr), result.stderr);
 }));
 
+// The first write in the runtime folder can be the cache of the hyprpaper check, before
+// the run makes the picture folder. Only the user can list the runtime folder (mode 0700).
+// A hyprpaper 0.8.5 with no marker: the check writes the cache, then refuses the run. A
+// module before main.js shows a fake /proc with one process named hyprpaper.
+test('main makes the runtime folder with mode 0700 before the hyprpaper check cache', () => withRun(async ({dir}) => {
+    const env = {...mainEnv(dir, null), SWAYSOCK: null, HYPRLAND_INSTANCE_SIGNATURE: 'sig'};
+    GLib.mkdir_with_parents(`${dir}/run/hypr/sig`, 0o700);
+    GLib.file_set_contents(`${dir}/run/hypr/sig/.socket.sock`, '');
+    writeScript(`${dir}/bin/hyprpaper`, '#!/bin/sh\necho "hyprpaper v0.8.5"\n');
+    writeScript(`${dir}/bin/pacman`, '#!/bin/sh\nexit 1\n');
+    const uid = new TextDecoder().decode(GLib.file_get_contents('/proc/self/status')[1]).match(/^Uid:\s+(\d+)/m)[1];
+    GLib.mkdir_with_parents(`${dir}/proc/4242`, 0o700);
+    GLib.file_set_contents(`${dir}/proc/4242/status`, `Name:\thyprpaper\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`);
+    GLib.file_set_contents(`${dir}/proc/4242/comm`, 'hyprpaper\n');
+    GLib.file_set_contents(`${dir}/proc/4242/stat`, `4242 (hyprpaper) S${' 1'.repeat(18)} 777 0 0\n`);
+    GLib.file_set_contents(`${dir}/fakeproc.js`, `import GLib from 'gi://GLib';
+const fake = ${JSON.stringify(`${dir}/proc`)};
+const open = GLib.Dir.open;
+GLib.Dir.open = (path, flags) => open(path === '/proc' ? fake : path, flags);
+const read = GLib.file_get_contents;
+GLib.file_get_contents = path => (/^\\/proc\\/4242\\//.test(path) ? read(fake + path.slice(5)) : read(path));
+`);
+    GLib.file_set_contents(`${dir}/main-fakeproc.js`, `import './fakeproc.js';\nimport ${JSON.stringify(MAIN)};\n`);
+    const result = await spawn([GJS, '-m', `${dir}/main-fakeproc.js`], env);
+    assertEqual(result.status, 1, result.stderr);
+    assertTrue(/^wayland-air-raid-map: hyprpaper 0\.8\.5 shows a short fade/.test(result.stderr), result.stderr);
+    assertEqual(readJson(`${dir}/run/wayland-air-raid-map/hyprpaper-check.json`, null)?.identity, '4242:777');
+    assertEqual(modeOf(`${dir}/run/wayland-air-raid-map`), '700');
+}));
+
 test('main exits 1 when the compositor socket variable is missing', () => withRun(async ({dir}) => {
     const env = {...mainEnv(dir, null), SWAYSOCK: null, HYPRLAND_INSTANCE_SIGNATURE: 'abc', XDG_RUNTIME_DIR: null};
     const result = await runMain(env);
