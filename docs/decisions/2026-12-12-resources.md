@@ -15,8 +15,9 @@ Spec 7.4 asks for five checks:
 
 The limits of one run (global constraints): less than 1 s of CPU time; peak memory less than 120 MB at 1920×1080 and less than 200 MB at the size cap.
 
-hyprpaper is turned off (`2026-12-12-backend-update-method.md`).
-So the soak runs awww on Sway and awww on Hyprland. A short hyprpaper control is information only.
+For the v0.1.0 soak, hyprpaper was turned off (`2026-12-12-backend-update-method.md`).
+So that soak ran awww on Sway and awww on Hyprland, and a short hyprpaper control was information only.
+hyprpaper is on since #12; its 24-hour soak is in "The hyprpaper soak (2026-12-13)" below.
 
 ## The tools
 
@@ -201,8 +202,6 @@ It starts after the hyprpaper information role ends, so the number of machines d
 
 The timer was made again at 03:55 UTC with `--collect` (CollectMode=inactive-or-failed) and the same start time; the command is in the header of `tests/leak/soak.sh`. If the niri folder does not exist after the timer elapsed, `soak-report.sh` prints "the niri 1-hour run did not run" and exits 3.
 
-PENDING.
-
 ### Results
 
 The 24-hour soak ran from 2026-12-12 03:22 UTC to 2026-12-13 03:23 UTC (folder `soak-20261212-032233-3608436`). `tests/leak/soak-report.sh` exits 0: every verdict is PASS, with no FAIL and no REVIEW line. The 1-hour niri run (2026-12-12 05:35 to 06:35 UTC) also exits 0.
@@ -219,3 +218,89 @@ The 24-hour soak ran from 2026-12-12 03:22 UTC to 2026-12-13 03:23 UTC (folder `
 - **hyprpaper control (information only, 2 h):** PSS rise 0 KB, CPU 0.174 % of one core.
 
 awww passes check 5, so the awww backend stays in mode A.
+
+## The hyprpaper soak (2026-12-13)
+
+The pair Hyprland and hyprpaper is on since 2026-12-13 (`2026-12-12-backend-update-method.md`, "hyprpaper with the in-place fix").
+The spec `docs/superpowers/specs/2026-12-13-hyprpaper-support-design.md` asks for a 24-hour soak of hyprpaper from git on Hyprland, with checks 4 and 5.
+
+### Setup
+
+The soak ran from 2026-12-13 18:29 UTC to 2026-12-14 18:32 UTC (folder `tests/leak/out/hyprpaper/updated/soak-20261213-182948-2519300`; the soak tools of #12, merged as `2976570`).
+Both roles ran 24 h in QEMU/KVM VMs with Hyprland and hyprpaper from git: `hyprpaper-git 0.8.5.r6.gc642b41-1` (`WAYLAND_TEST_HYPRPAPER=git`).
+
+| Role | What runs |
+|---|---|
+| `hyprpaper-updater` | The real `install.sh`; the real timer runs the updater every 30 s against NEPTUN. Label mode `updated` (`SOAK_LABEL_MODE=updated`), so the updater draws a new map at almost every run. |
+| `hyprpaper-control` | No updater. `hyprctl hyprpaper wallpaper` alone sets a picture as many times as `hyprpaper-updater` changed its picture. |
+
+The command:
+
+```
+WAYLAND_TEST_HYPRPAPER=git SOAK_LABEL_MODE=updated \
+    SOAK_OUT_DIR="$PWD/tests/leak/out/hyprpaper/updated" \
+    tests/leak/soak.sh 86400 hyprpaper-updater hyprpaper-control
+```
+
+**Why label mode `updated`.** Check 5 needs at least 10 picture changes each hour.
+The default label mode of hyprpaper is `unchanged`: the picture changes only when the data changes.
+On a quiet day, this can give fewer than 10 changes in an hour.
+More changes also put more load on hyprpaper, so a leak shows sooner.
+The first start, in label mode `unchanged`, was stopped after 20 minutes for this reason (folder `tests/leak/out/hyprpaper/soak-20261213-180818-2380678`, 18:08 to 18:25 UTC; information only).
+
+**The CPU rule is information only in this soak.** This ruling was made before the soak started.
+The rule of check 4 is: the updater runs use less than 1 % of one core.
+In this soak the updater draws at almost every run, but in the default hyprpaper mode it draws only when the data changes.
+The host also carried the other work of the owner.
+
+### Results
+
+`tests/leak/soak-report.sh` exits 1. The only FAIL line is the CPU rule of check 4, which is information only (see above). Every other verdict is PASS. One REVIEW line is about 5 journal warnings (see below).
+
+| Role | Runs (success) | Failure banners | Updater CPU (all runs) | MemoryPeak mean, max | MemoryPeak trend per 100 runs | hyprpaper PSS rise beyond the control | hyprpaper CPU |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| hyprpaper on Hyprland, 24 h, label mode `updated` | 2,793 (2,793) | 0 | 903.7 s in 86,403 s, 1.046 % of one core (FAIL, information only) | 38.4 MB, 42.0 MB | +0.01 MB | 0 KB (limit 8,100 KB) | 0.135 % of one core (control 0.120 %) |
+
+- **MemoryPeak trend:** both kinds of run pass. Drew: 2,447 runs, +0.01 MB per 100 runs. Did not draw: 346 runs, +0.00 MB per 100 runs.
+- **Picture changes:** the updater changed the picture 2,447 times. The control made 2,442 sets, and no set failed.
+- **hyprpaper:** one PID in each role for the whole soak.
+- **hyprpaper PSS:** after the warm-up, the largest PSS of 2 consecutive samples is 58,539 KB in both halves of the updater role, and 58,295 KB in both halves of the control. In the updater role, the PSS fell in one step from 58,535 KB to 44,182 KB at 14h34m and stayed there to the end. So the median PSS of the second half is lower: 58,535 KB, then 44,179 KB. The median of the control stayed at 58,292 KB. There is no growth.
+- **Updater CPU and host load:** the 1 % limit is 0.30 s for each 30-s run. The mean is 0.324 s.
+
+| Hours | Runs | Mean CPU for each run | Mean host load (1 minute) |
+| --- | ---: | ---: | ---: |
+| 0 to 3 | 350 | 0.382 s | 9.72 |
+| 3 to 6 | 348 | 0.284 s | 5.86 |
+| 6 to 9 | 349 | 0.292 s | 5.36 |
+| 9 to 12 | 349 | 0.302 s | 8.56 |
+| 12 to 15 | 350 | 0.322 s | 6.92 |
+| 15 to 18 | 349 | 0.353 s | 10.37 |
+| 18 to 21 | 349 | 0.320 s | 6.14 |
+| 21 to 24 | 349 | 0.334 s | 8.04 |
+
+  The host load (`host-load.tsv`, 1,443 readings): median 2.64, max 33.41 (2026-12-14 13:06 UTC). 399 readings are above 10.
+  The CPU time for each run is lowest in the hours with the lowest host load.
+  For comparison, awww on Hyprland in mode A (label mode `updated`) passed with 0.903 % in the soak of v0.1.0 (see "Results" above).
+  This record does not separate the cost of the host load from the cost of the backend.
+  The default label mode of hyprpaper (`unchanged`) draws only when the data changes, so it uses less CPU time.
+
+### The REVIEW line: 5 journal warnings
+
+0 runs failed. The journal of the updater has 5 warnings, in 4 runs:
+
+| Time (UTC) | Warning |
+| --- | --- |
+| 2026-12-13 23:36:13 | `threats: Network timeout` (the run took 15 s) |
+| 2026-12-14 02:44:21 | `alerts: Network error: Could not connect to neptun.in.ua: Network is unreachable` |
+| 2026-12-14 08:25:33 | `alerts: ... Network is unreachable` and `threats: ... Network is unreachable` |
+| 2026-12-14 13:59:27 | `alerts: ... Network is unreachable` |
+
+Cause: short outages of the network of the host.
+The VM uses QEMU user networking, so "Network is unreachable" is the error of the host connection.
+At these times the journal of the VM shows no other event: no network change, no restart of a service.
+The host changes its routes many times each minute (the log of its network service records 5 to 10 route changes in each 30 s at these times).
+Each outage was short: the next run, 31 s later, got the data again.
+All 4 runs succeeded: the updater kept the last data, and showed no failure banner.
+
+The control was not affected. It does not connect to NEPTUN.
+All its sets succeeded (0 of 2,442 failed), and its samples have no gap above 65 s.
