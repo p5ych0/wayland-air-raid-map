@@ -505,9 +505,11 @@ The 24-hour runs with the real timer against NEPTUN measure the memory and
 CPU time of the updater and of awww-daemon.
 
 The 24-hour soak of 2026-12-12 passed every check, with awww on Sway and
-on Hyprland. A 1-hour run on niri also passed. A 24-hour soak with hyprpaper
-from git on Hyprland started on 2026-12-13. Its results are not in this
-README yet.
+on Hyprland. A 1-hour run on niri also passed. In the 24-hour soak of
+2026-12-13 with hyprpaper from git on Hyprland, the memory of the updater
+and of hyprpaper did not grow. That soak drew a new map at almost every run
+(the default hyprpaper mode draws only when the data changes), and in this
+stress mode the updater used 1.05 % of one core on a loaded host.
 
 | Compositor | Runs | Failed runs | Updater CPU | awww-daemon memory growth | awww-daemon CPU |
 | --- | --- | --- | --- | --- | --- |
