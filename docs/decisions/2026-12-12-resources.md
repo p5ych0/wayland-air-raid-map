@@ -15,8 +15,9 @@ Spec 7.4 asks for five checks:
 
 The limits of one run (global constraints): less than 1 s of CPU time; peak memory less than 120 MB at 1920×1080 and less than 200 MB at the size cap.
 
-hyprpaper is turned off (`2026-12-12-backend-update-method.md`).
-So the soak runs awww on Sway and awww on Hyprland. A short hyprpaper control is information only.
+For the v0.1.0 soak, hyprpaper was turned off (`2026-12-12-backend-update-method.md`).
+So that soak ran awww on Sway and awww on Hyprland, and a short hyprpaper control was information only.
+hyprpaper is on since #12; its 24-hour soak is in "The hyprpaper soak (2026-12-13)" below.
 
 ## The tools
 
@@ -201,8 +202,6 @@ It starts after the hyprpaper information role ends, so the number of machines d
 
 The timer was made again at 03:55 UTC with `--collect` (CollectMode=inactive-or-failed) and the same start time; the command is in the header of `tests/leak/soak.sh`. If the niri folder does not exist after the timer elapsed, `soak-report.sh` prints "the niri 1-hour run did not run" and exits 3.
 
-PENDING.
-
 ### Results
 
 The 24-hour soak ran from 2026-12-12 03:22 UTC to 2026-12-13 03:23 UTC (folder `soak-20261212-032233-3608436`). `tests/leak/soak-report.sh` exits 0: every verdict is PASS, with no FAIL and no REVIEW line. The 1-hour niri run (2026-12-12 05:35 to 06:35 UTC) also exits 0.
@@ -227,7 +226,7 @@ The spec `docs/superpowers/specs/2026-12-13-hyprpaper-support-design.md` asks fo
 
 ### Setup
 
-The soak ran from 2026-12-13 18:29 UTC to 2026-12-14 18:32 UTC (folder `tests/leak/out/hyprpaper/updated/soak-20261213-182948-2519300`; branch `feat/hyprpaper`, commit `2a8b9a7`).
+The soak ran from 2026-12-13 18:29 UTC to 2026-12-14 18:32 UTC (folder `tests/leak/out/hyprpaper/updated/soak-20261213-182948-2519300`; the soak tools of #12, merged as `2976570`).
 Both roles ran 24 h in QEMU/KVM VMs with Hyprland and hyprpaper from git: `hyprpaper-git 0.8.5.r6.gc642b41-1` (`WAYLAND_TEST_HYPRPAPER=git`).
 
 | Role | What runs |
